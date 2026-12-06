@@ -21,6 +21,18 @@ public sealed partial class SlideNavigatorWindow : UserControl
         public string Label { get => _label; set { if (_label == value) return; _label = value; PropertyChanged?.Invoke(this, new(nameof(Label))); } }
         private BitmapImage? _image; public BitmapImage? Image { get => _image; set { _image = value; PropertyChanged?.Invoke(this, new(nameof(Image))); } }
         private string _error = ""; public string Error { get => _error; set { _error = value; PropertyChanged?.Invoke(this, new(nameof(Error))); } }
+        private bool _isCurrent;
+        public bool IsCurrent
+        {
+            get => _isCurrent;
+            set
+            {
+                if (_isCurrent == value) return;
+                _isCurrent = value;
+                PropertyChanged?.Invoke(this, new(nameof(CurrentOutlineOpacity)));
+            }
+        }
+        public double CurrentOutlineOpacity => IsCurrent ? 1 : 0;
         public bool Loading { get; set; }
         public int Attempts { get; set; }
         public long LastAttempt { get; set; }
@@ -29,6 +41,8 @@ public sealed partial class SlideNavigatorWindow : UserControl
     private readonly Flyout _flyout = new() { ShouldConstrainToRootBounds = false, AreOpenCloseAnimationsEnabled = true,
         Placement = FlyoutPlacementMode.Top, SystemBackdrop = new Microsoft.UI.Xaml.Media.DesktopAcrylicBackdrop() };
     private bool _disposed;
+    private bool _flyoutOpened;
+    private bool _positionedAtCurrentSlide;
     public bool IsShowing { get; private set; }
     public FrameworkElement? Anchor { get; private set; }
     public event EventHandler? Closed;
@@ -57,6 +71,7 @@ public sealed partial class SlideNavigatorWindow : UserControl
         _controller.ShowEnded += OnPresentationEnded;
         _refreshTimer.Tick += OnRefreshTick;
         _flyout.Opening += (_, _) => { IsShowing = true; _refreshTimer.Start(); RefreshPresentation(); };
+        _flyout.Opened += (_, _) => { _flyoutOpened = true; RefreshPresentation(); };
         _flyout.Closed += (_, _) => { IsShowing = false; DisposeContent(); Closed?.Invoke(this, EventArgs.Empty); };
     }
     public void ShowAt(FrameworkElement anchor, Microsoft.UI.Windowing.DisplayArea? area, int toolbarWidthPixels)
@@ -77,16 +92,23 @@ public sealed partial class SlideNavigatorWindow : UserControl
         int count = Math.Max(0, _controller.SlideCount);
         while (_items.Count > count) _items.RemoveAt(_items.Count - 1);
         while (_items.Count < count) _items.Add(new() { Index = _items.Count + 1 });
+        int currentSlide = _controller.CurrentSlide;
         foreach (var item in _items)
         {
-            item.Label = $"第 {item.Index} 页" + (item.Index == _controller.CurrentSlide ? " · 当前页" : "");
+            item.IsCurrent = item.Index == currentSlide;
+            item.Label = $"第 {item.Index} 页" + (item.IsCurrent ? " · 当前页" : "");
             if (item.Image is null && !item.Loading && !string.IsNullOrEmpty(item.Error)
                 && item.Attempts < 3 && (item.LastAttempt == 0 || Stopwatch.GetElapsedTime(item.LastAttempt) > TimeSpan.FromSeconds(3))
                 && _controller.Capabilities.Navigation && Pages.ContainerFromItem(item) is ListViewItem container)
                 _ = LoadThumbnailAsync(item, container);
         }
-        if (_controller.CurrentSlide > 0 && _controller.CurrentSlide <= count)
-            Pages.SelectedItem = _items[_controller.CurrentSlide - 1];
+        var current = currentSlide > 0 && currentSlide <= count ? _items[currentSlide - 1] : null;
+        if (Pages.SelectedItem != current) Pages.SelectedItem = current;
+        if (_flyoutOpened && !_positionedAtCurrentSlide && current is not null)
+        {
+            _positionedAtCurrentSlide = true;
+            Pages.ScrollIntoView(current, ScrollIntoViewAlignment.Leading);
+        }
         Status.Text = _actionError ?? (count == 0
             ? (Stopwatch.GetElapsedTime(_openedAt) < TimeSpan.FromSeconds(8) ? "正在获取页面…" : "尚未获取页面，正在重试连接 PowerPoint。")
             : !_controller.Capabilities.Navigation ? "正在连接 PowerPoint，页面预览将自动更新。"

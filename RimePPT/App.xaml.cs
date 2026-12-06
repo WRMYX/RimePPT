@@ -476,6 +476,19 @@ namespace RimePPT
 
         private async void OnToolbarClicked(object? sender, ToolbarCommand command)
         {
+            if (AppSettings.Instance.UseSelectionArrow && sender is ToolbarWindow toolbar
+                && command is ToolbarCommand.Annotate or ToolbarCommand.Eraser)
+            {
+                bool alreadySelected = WhiteboardWindow.IsOpen
+                    ? WhiteboardWindow.IsToolSelected(command)
+                    : _annotating && _erasing == (command == ToolbarCommand.Eraser);
+                if (alreadySelected)
+                {
+                    RefreshToolbarToolSelection();
+                    OpenToolSettings(toolbar, command);
+                    return;
+                }
+            }
             if (WhiteboardWindow.IsOpen && sender is ToolbarWindow boardToolbar)
             {
                 try { await WhiteboardWindow.HandleCommandAsync(command, boardToolbar); }
@@ -542,6 +555,9 @@ namespace RimePPT
                         await controller.ExitShowAsync();
                         break;
                     }
+                    case ToolbarCommand.SelectPointer:
+                        if (_annotating) await ToggleToolAsync(_erasing ? AnnotationTool.Eraser : AnnotationTool.Pen);
+                        break;
                     case ToolbarCommand.Annotate:
                         await ToggleToolAsync(AnnotationTool.Pen);
                         break;
@@ -575,7 +591,7 @@ namespace RimePPT
         private static string ToolbarSettingsSignature()
         {
             var s = AppSettings.Instance;
-            return $"{s.Theme}|{s.ShowToolbarText}|{s.EdgeMargin}|{string.Join(',', s.GetEnabledToolbarLayouts())}|{string.Join(';', Enum.GetValues<ToolbarLayout>().Select(x => $"{x}:{string.Join(',', s.GetToolbarCommands(x))}:{ToolbarWindow.ExtrasSignature(x)}"))}";
+            return $"{s.Theme}|{s.ToolbarBackgroundOpacity}|{s.ShowToolbarText}|{s.EdgeMargin}|{string.Join(',', s.GetEnabledToolbarLayouts())}|{string.Join(';', Enum.GetValues<ToolbarLayout>().Select(x => $"{x}:{string.Join(',', s.GetToolbarCommands(x))}:{ToolbarWindow.ExtrasSignature(x)}"))}";
         }
         private void QueueSettingsRefresh()
         {
@@ -598,6 +614,12 @@ namespace RimePPT
                     if (_toolbarSettingsSnapshot != signature)
                     {
                         _toolbarSettingsSnapshot = signature;
+                        if (WhiteboardWindow.SyncInteractionMode())
+                        {
+                            ClosePenChevron();
+                            foreach (var toolbar in ActiveToolbars) toolbar.UpdateInteractionControls();
+                            WhiteboardWindow.RefreshToolbarState();
+                        }
                         foreach (var toolbar in ActiveToolbars) toolbar.ApplySettings();
                         RebuildToolbars();
                         if (_presenting is null) PreparePresentationToolbars();
@@ -703,6 +725,20 @@ namespace RimePPT
                 toolbar.UpdatePresentation(_presenting.CurrentSlide, _presenting.SlideCount,
                     custom && (_annotation?.CanUndo ?? false), custom && (_annotation?.CanRedo ?? false));
         }
+        internal static void CloseToolbarMenus()
+        {
+            if (_instance is not { } app) return;
+            app.ClosePenChevron();
+            app.CloseToolsMenu();
+            app._navigator?.Close();
+        }
+
+        internal static void RefreshToolbarToolSelection()
+        {
+            if (WhiteboardWindow.IsOpen) WhiteboardWindow.RefreshToolbarState();
+            else _instance?.SyncAnnotationChecks();
+        }
+
         private void SyncAnnotationChecks()
         {
             SyncPresentationControls();
@@ -710,6 +746,7 @@ namespace RimePPT
             {
                 toolbar.SetCommandChecked(ToolbarCommand.Annotate, _annotating && !_erasing);
                 toolbar.SetCommandChecked(ToolbarCommand.Eraser, _annotating && _erasing);
+                toolbar.SetCommandChecked(ToolbarCommand.SelectPointer, !_annotating);
             }
         }
 
@@ -1038,6 +1075,7 @@ namespace RimePPT
                 t.ExtraConfiguration != ToolbarWindow.ExtrasSignature(t.Layout)).ToArray();
             var added = target.Where(x => !ActiveToolbars.Any(t => t.Layout == x && !replaced.Contains(t))).ToArray();
             if (replaced.Length == 0 && added.Length == 0) return;
+            foreach (var toolbar in ActiveToolbars.Except(replaced)) toolbar.RestoreOnLayoutChange();
 
             CloseToolsMenu(); ClosePenChevron(); _navigator?.Close(); _navigator = null;
             bool resumeGuide = _onboarding.IsRunning;
@@ -1045,7 +1083,7 @@ namespace RimePPT
             foreach (var toolbar in replaced)
             {
                 ActiveToolbars.Remove(toolbar);
-                toolbar.Dismiss();
+                toolbar.Dismiss(restoreCompanions: true);
             }
             var entering = new List<ToolbarWindow>();
             foreach (var layout in added)

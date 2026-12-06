@@ -285,6 +285,8 @@ namespace RimePPT.Windows
             BackendCombo.SelectedIndex = (int)settings.InkBackend;
             LoadInkAnimationValues();
             WindowRoot.RequestedTheme = App.ToolbarTheme;
+            ToolbarOpacitySlider.Value = settings.ToolbarBackgroundOpacity;
+            ToolInteractionCombo.SelectedIndex = settings.UseSelectionArrow ? 1 : 0;
             ThemeCombo.SelectedIndex = settings.Theme switch
             {
                 "light" => 1,
@@ -294,6 +296,7 @@ namespace RimePPT.Windows
             TouchTrayToggle.IsOn = settings.TouchFriendlyTrayMenu;
             ShowTextToggle.IsOn = settings.ShowToolbarText;
             EntranceOrderCombo.SelectedIndex = (int)settings.EntranceOrder;
+            BottomCollapseScopeCombo.SelectedIndex = settings.CollapseAllBottomToolbars ? 0 : 1;
             MarginBox.Value = settings.EdgeMargin;
             AutoShowToggle.IsOn = settings.AutoShowOverlay;
             StartupToggle.IsEnabled = false;
@@ -378,16 +381,17 @@ namespace RimePPT.Windows
 
         private void NavigateSection(ScrollViewer section, bool animate)
         {
+            if (ContentFrame.Content is SettingsSectionPage previous)
+            {
+                if (ReferenceEquals(previous.Content, section)) return;
+                // The settings window reuses each section across Frame pages.
+                previous.Content = null;
+            }
             if (ReferenceEquals(section, AboutPage))
             {
                 ContentFrame.Navigate(typeof(AboutSettingsPage), new Action(EnableDeveloperMode), animate ? new EntranceNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
                 ContentFrame.BackStack.Clear();
                 return;
-            }
-            if (ContentFrame.Content is Page previous)
-            {
-                if (ReferenceEquals(previous.Content, section)) return;
-                previous.Content = null;
             }
             bool enabled = animate && new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
             // WinUI 的 XAML Page 容器必须使用自身已编译的 x:Class 进行 Frame 导航；
@@ -420,7 +424,7 @@ namespace RimePPT.Windows
             _suppress = true;
             try
             {
-                if (InkAnimationDirectionCombo.SelectedIndex < 0) InkAnimationDirectionCombo.SelectedIndex = 0;
+                if (InkAnimationDirectionCombo.SelectedIndex < 0) InkAnimationDirectionCombo.SelectedIndex = 1;
                 var settings = AppSettings.Instance;
                 bool next = EditingNextAnimation;
                 if (_animationOptionsForNext != next)
@@ -741,6 +745,20 @@ namespace RimePPT.Windows
             catch (Exception ex) { CrashReporter.Report(ex, $"ink-animation-duration: value={args.NewValue}"); }
         }
 
+        private void OnToolbarOpacityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            if (_suppress || ToolbarOpacitySlider is null) return;
+            AppSettings.Instance.ToolbarBackgroundOpacity = (int)e.NewValue;
+            AppSettings.Instance.Save();
+        }
+
+        private void OnToolInteractionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppress || ToolInteractionCombo is null || ToolInteractionCombo.SelectedIndex < 0) return;
+            AppSettings.Instance.UseSelectionArrow = ToolInteractionCombo.SelectedIndex == 1;
+            AppSettings.Instance.Save();
+        }
+
         private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_suppress)
@@ -795,6 +813,13 @@ namespace RimePPT.Windows
 
 
         // ———— 工具栏 ————
+
+        private void OnBottomCollapseScopeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppress || BottomCollapseScopeCombo is null || BottomCollapseScopeCombo.SelectedIndex < 0) return;
+            AppSettings.Instance.CollapseAllBottomToolbars = BottomCollapseScopeCombo.SelectedIndex == 0;
+            AppSettings.Instance.Save();
+        }
 
         private void OnEntranceOrderChanged(object sender, SelectionChangedEventArgs e)
         {

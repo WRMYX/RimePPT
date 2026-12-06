@@ -135,6 +135,20 @@
                                     <ComboBoxItem Content="深色" />
                                 </ComboBox>
                             </Grid>
+                            <controls:SettingRow Title="工具栏背景不透明度" EditorWidth="180">
+                                <controls:SettingRow.Editor>
+                                    <Slider x:Name="ToolbarOpacitySlider" Minimum="0" Maximum="100" StepFrequency="1"
+                                        AutomationProperties.Name="工具栏背景不透明度" ValueChanged="OnToolbarOpacityChanged" />
+                                </controls:SettingRow.Editor>
+                            </controls:SettingRow>
+                            <controls:SettingRow Title="批注工具操作方式" EditorWidth="180">
+                                <controls:SettingRow.Editor>
+                                    <ComboBox x:Name="ToolInteractionCombo" SelectionChanged="OnToolInteractionChanged">
+                                        <ComboBoxItem Content="类鸿合 · 独立设置箭头" />
+                                        <ComboBoxItem Content="鼠标 · 再点打开设置" />
+                                    </ComboBox>
+                                </controls:SettingRow.Editor>
+                            </controls:SettingRow>
                             <Rectangle Style="{StaticResource Divider}" />
                             <Grid Padding="16,12" MinHeight="60">
                                 <Grid.ColumnDefinitions>
@@ -270,6 +284,16 @@
                                 <ComboBoxItem Content="同时出现" />
                             </ComboBox>
                         </controls:SettingRow.Editor>
+                        </controls:SettingRow>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}">
+                        <controls:SettingRow Title="底部收起范围" Description="在自定义工具栏中添加「收起」后生效。">
+                            <controls:SettingRow.Editor>
+                                <ComboBox x:Name="BottomCollapseScopeCombo" SelectionChanged="OnBottomCollapseScopeChanged">
+                                    <ComboBoxItem Content="全部底部工具栏" />
+                                    <ComboBoxItem Content="仅底部中间栏" />
+                                </ComboBox>
+                            </controls:SettingRow.Editor>
                         </controls:SettingRow>
                     </Border>
                     <!-- 显示区域：屏幕示意图选择器 -->

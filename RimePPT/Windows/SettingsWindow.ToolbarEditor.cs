@@ -131,9 +131,9 @@ public sealed partial class SettingsWindow
         add.Click += (_, _) =>
         {
             if (_toolbarAvailable.SelectedItem is not ComboBoxItem { Tag: ToolbarCommand command }) return;
-            var commands = AppSettings.Instance.GetToolbarCommands(EditingLayout).ToList();
-            if (!commands.Contains(command)) commands.Add(command);
-            SaveToolbarOrder(commands);
+            AppSettings.Instance.AddToolbarCommand(EditingLayout, command);
+            AppSettings.Instance.Save();
+            RefreshToolbarEditor();
         };
         Grid.SetColumn(add, 1); add.VerticalAlignment = VerticalAlignment.Bottom;
         actions.Children.Add(add); host.Children.Add(actions);
@@ -148,13 +148,6 @@ public sealed partial class SettingsWindow
             AppSettings.Instance.Save(); RefreshToolbarEditor();
         };
         host.Children.Add(reset);
-        RefreshToolbarEditor();
-    }
-
-    private void SaveToolbarOrder(System.Collections.Generic.IEnumerable<ToolbarCommand> commands)
-    {
-        AppSettings.Instance.SetToolbarCommands(EditingLayout, commands);
-        AppSettings.Instance.Save();
         RefreshToolbarEditor();
     }
 
@@ -176,6 +169,7 @@ public sealed partial class SettingsWindow
         _toolbarEmpty.Visibility = order.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         _toolbarAvailable.Items.Clear();
         foreach (var info in ToolbarConfiguration.Commands.Where(x => !commands.Contains(x.Command) &&
+            ToolbarConfiguration.IsAvailable(EditingLayout, x.Command) &&
             !(EditingLayout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail && x.Command == ToolbarCommand.Pages)))
             _toolbarAvailable.Items.Add(new ComboBoxItem { Content = info.Label, Tag = info.Command });
         _toolbarAvailable.SelectedIndex = _toolbarAvailable.Items.Count > 0 ? 0 : -1;

@@ -10,6 +10,7 @@ public sealed partial class ToolbarWindow
 {
     internal string ExtraConfiguration { get; private set; } = "";
     internal static string ExtrasSignature(ToolbarLayout layout) =>
+        AppSettings.Instance.UseSelectionArrow + "|" +
         $"{AppSettings.Instance.DeveloperModeEnabled}:{AppSettings.Instance.ExitSeparatorEnabled}:{AppSettings.Instance.SeparateExitToolbarEnabled}:" +
         string.Join(",", AppSettings.Instance.GetToolbarItemOrder(layout)) + ":" +
         string.Join("|", AppSettings.Instance.QuickLaunchEntries.Where(x => x.PinnedLayout == layout).Select(x => $"{x.Id}:{x.Name}:{x.Path}"));
@@ -27,6 +28,11 @@ public sealed partial class ToolbarWindow
             panel.Children.Add(new TextBlock { Text = entry.Name, FontSize = 11, MaxWidth = 88,
                 TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center });
             var button = new Button { Tag = "launcher:" + entry.Id, Content = panel, MinWidth = 44, MinHeight = 44, Padding = new Thickness(8) };
+            if (IsBottom)
+            {
+                button.Width = button.Height = RimePPT.Controls.ToolbarButton.SquareSize;
+                button.Padding = new Thickness(4);
+            }
             RimePPT.Controls.ToolbarButton.ConfigureToolInput(button);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, entry.Name);
             ToolTipService.SetToolTip(button, entry.Name);

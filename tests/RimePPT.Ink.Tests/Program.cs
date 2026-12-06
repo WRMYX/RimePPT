@@ -8,6 +8,25 @@ var view = new InkViewport(1920, 1080);
 var tests = new List<(string Name, Action Run)>();
 void Test(string name, Action run) => tests.Add((name, run));
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+Test("ink archive follows identical content but rejects a replacement at the same path", () =>
+{
+    var folder = Directory.CreateTempSubdirectory("rimeppt-ink-test-");
+    try
+    {
+        var original = Path.Combine(folder.FullName, "original.pptx");
+        var renamed = Path.Combine(folder.FullName, "renamed.pptx");
+        File.WriteAllText(original, "original content");
+        File.Copy(original, renamed);
+        string hash = InkStore.HashFileAsync(original).GetAwaiter().GetResult();
+        string archive = Path.Combine(folder.FullName, hash + ".ink.json");
+        File.WriteAllText(archive, JsonSerializer.Serialize(new InkDocument { ContentHash = hash, PathHint = original }));
+        Check(InkStore.TryLoadAsync(original, folder.FullName).GetAwaiter().GetResult() is not null, "original should match");
+        Check(InkStore.TryLoadAsync(renamed, folder.FullName).GetAwaiter().GetResult() is not null, "renamed identical copy should match");
+        File.WriteAllText(original, "replacement content");
+        Check(InkStore.TryLoadAsync(original, folder.FullName).GetAwaiter().GetResult() is null, "replacement inherited the previous archive");
+    }
+    finally { folder.Delete(recursive: true); }
+});
 Test("directional animation migration preserves old mode and timings", () => {
     var migrated = AppSettings.FromExistingJson("{\"InkPageAnimation\":1,\"InkFadeDurationMs\":450,\"InkReplayDurationMs\":1600}");
     Check(migrated.InkNextPageAnimation == InkPageAnimationMode.Fade && migrated.InkNextFadeDurationMs == 450 && migrated.InkNextReplayDurationMs == 1600, "old timing changed");
@@ -199,6 +218,40 @@ Test("toolbar legacy global visibility migrates without adding bottom navigation
     Check(s.GetToolbarCommands(ToolbarLayout.LeftRail).SequenceEqual(new[] { ToolbarCommand.Next, ToolbarCommand.Eraser, ToolbarCommand.Whiteboard }), "rail migration");
     Check(s.GetToolbarCommands(ToolbarLayout.BottomCenter).SequenceEqual(new[] { ToolbarCommand.Eraser, ToolbarCommand.Whiteboard }), "center migration");
     Check(s.GetToolbarCommands(ToolbarLayout.BottomLeft).SequenceEqual(new[] { ToolbarCommand.Next }), "bottom migration");
+});
+Test("collapse is opt in, ordered before exit, and persists", () =>
+{
+    var center = ToolbarLayout.BottomCenter;
+    var collapse = ToolbarCommand.CollapseToolbar;
+    var fresh = new AppSettings();
+    Check(fresh.CollapseAllBottomToolbars, "all bottom toolbars should be the default scope");
+    foreach (var layout in Enum.GetValues<ToolbarLayout>())
+        Check(!fresh.GetToolbarCommands(layout).Contains(collapse), "collapse should be opt in");
+    var migrated = AppSettings.FromExistingJson("""
+        {"SettingsVersion":5,"ToolbarCommandsByLayout":{"3":[4,2,5,17],"2":[0]},"ToolbarItemOrderByLayout":{"3":["command:CollapseToolbar","command:Annotate","command:Tools","command:ExitShow"]}}
+        """);
+    var exit = AppSettings.CommandKey(ToolbarCommand.ExitShow);
+    var collapseKey = AppSettings.CommandKey(collapse);
+    var tools = AppSettings.CommandKey(ToolbarCommand.Tools);
+    var annotate = AppSettings.CommandKey(ToolbarCommand.Annotate);
+    Check(migrated.GetToolbarItemOrder(center).SequenceEqual(new[] { annotate, tools, exit }), "migration must remove old collapse and preserve existing mixed order");
+    migrated.AddToolbarCommand(center, collapse);
+    Check(migrated.GetToolbarItemOrder(center).SequenceEqual(new[] { annotate, tools, collapseKey, exit }), "new collapse must go immediately before exit");
+    migrated.SetToolbarItemOrder(center, new[] { collapseKey, annotate, tools, exit });
+    migrated.CollapseAllBottomToolbars = false;
+    var restored = AppSettings.FromExistingJson(JsonSerializer.Serialize(migrated));
+    Check(!restored.CollapseAllBottomToolbars && restored.GetToolbarItemOrder(center)[0] == collapseKey, "custom scope or order was lost");
+    restored.SetToolbarItemOrder(center, new[] { annotate, tools, exit });
+    Check(!AppSettings.FromExistingJson(JsonSerializer.Serialize(restored)).GetToolbarCommands(center).Contains(collapse), "removed command reappeared");
+    restored.AddToolbarCommand(ToolbarLayout.LeftRail, collapse);
+    restored.AddToolbarCommand(ToolbarLayout.RightRail, collapse);
+    restored.AddToolbarCommand(ToolbarLayout.BottomLeft, collapse);
+    Check(restored.GetToolbarCommands(ToolbarLayout.LeftRail).Contains(collapse) && restored.GetToolbarCommands(ToolbarLayout.RightRail).Contains(collapse), "side commands missing");
+    Check(!restored.GetToolbarCommands(ToolbarLayout.BottomLeft).Contains(collapse), "collapse admitted to a bottom navigation bar");
+    var empty = AppSettings.FromExistingJson("""{"SettingsVersion":5,"ToolbarCommandsByLayout":{"3":[]}}""");
+    Check(empty.GetToolbarCommands(center).Count == 0, "migration filled an empty layout");
+    empty.AddToolbarCommand(center, collapse);
+    Check(empty.GetToolbarCommands(center).SequenceEqual(new[] { collapse }), "adding without Exit must append");
 });
 Test("toolbar changes and order are independent per position", () => {
     var s = new AppSettings(); var right = s.GetToolbarCommands(ToolbarLayout.RightRail).ToArray();

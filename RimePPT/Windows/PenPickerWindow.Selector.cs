@@ -68,9 +68,11 @@ public partial class PenPickerWindow
     internal FrameworkElement BuildPenOptions()
     {
         var grid = new GridView { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true,
-            HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 160 };
+            HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = _optionIndex == 0 ? 0 : 160 };
+        string layout = _optionIndex == 0 ? "MaximumRowsOrColumns='7' ItemWidth='44' ItemHeight='44'"
+            : "MaximumRowsOrColumns='3'";
         grid.ItemsPanel = (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
-            "<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal' MaximumRowsOrColumns='3'/></ItemsPanelTemplate>");
+            $"<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal' {layout}/></ItemsPanelTemplate>");
         _optionGrid = grid;
         AutomationProperties.SetName(grid, _optionIndex == 0 ? "笔颜色" : _optionIndex == 1 ? "笔线型" : "绘制形状");
         if (_optionIndex == 0)
@@ -86,14 +88,14 @@ public partial class PenPickerWindow
             var colors = new[] { Microsoft.UI.Colors.Red, Microsoft.UI.Colors.Orange, Microsoft.UI.Colors.LimeGreen,
                 Microsoft.UI.Colors.DeepSkyBlue, Microsoft.UI.Colors.BlueViolet };
             for (int i = 0; i < colors.Length; i++) rainbow.GradientStops.Add(new() { Color = colors[i], Offset = i / (double)(colors.Length - 1) });
-            var circle = new Grid { Width = 28, Height = 28 };
+            var circle = new Grid { Width = 24, Height = 24 };
             circle.Children.Add(new Ellipse { Fill = rainbow });
             _currentColor = new Ellipse { Width = 18, Height = 18 };
             circle.Children.Add(_currentColor);
             var customItem = AddOption(grid, "custom", "自定义", circle);
             var customContent = customItem.Content; customItem.Content = null;
-            var customButton = new Button { Content = customContent, Width = 84, Height = 68,
-                Padding = new Thickness(4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
+            var customButton = new Button { Content = customContent, Width = 44, Height = 44,
+                Padding = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
             customItem.Content = customButton;
             AutomationProperties.SetName(customButton, "打开自定义颜色");
             customButton.Click += (_, _) => ShowColorPicker(customButton);
@@ -149,8 +151,22 @@ public partial class PenPickerWindow
         finally { _nativeNoticeOpen = false; }
     }
 
-    private static GridViewItem AddOption(GridView grid, object value, string label, FrameworkElement drawing)
+    private GridViewItem AddOption(GridView grid, object value, string label, FrameworkElement drawing)
     {
+        if (_optionIndex == 0)
+        {
+            var swatch = new GridViewItem
+            {
+                Tag = value, Content = drawing, Width = 44, Height = 44,
+                Margin = new Thickness(0), Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetName(swatch, label);
+            ToolTipService.SetToolTip(swatch, label);
+            grid.Items.Add(swatch);
+            return swatch;
+        }
         var panel = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
         var image = new Grid { Width = 44, Height = 28 };
         image.Children.Add(drawing); panel.Children.Add(image);

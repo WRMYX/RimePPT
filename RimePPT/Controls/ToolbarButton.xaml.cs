@@ -8,12 +8,14 @@ using RimePPT.Core;
 namespace RimePPT.Controls;
 public sealed partial class ToolbarButton : UserControl
 {
+    internal const double SquareSize = 56;
     public event EventHandler<ToolbarCommand>? Clicked;
     private readonly Grid _host = new();
     private readonly FontIcon _icon = new() { FontSize = 20, FontFamily = new FontFamily("Segoe Fluent Icons") };
     private readonly TextBlock _label = new() { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly Border _penColor = new() { Width = 22, Height = 3, CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4, 0, 0, 0), IsHitTestVisible = false };
     private ButtonBase? _button;
+    private Viewbox? _pageLabelBox;
     private bool _guidePreview;
     private bool _normalChecked;
     private bool _normalEnabled = true;
@@ -65,9 +67,25 @@ public sealed partial class ToolbarButton : UserControl
             pen.Children.Add(_penColor); pen.Children.Add(_icon);
             content.Children.Add(pen); UpdatePenColor();
         }
+        else if (Command == ToolbarCommand.SelectPointer)
+        {
+            var pointer = (PathIcon)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+                "<PathIcon xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='16' Height='20' Data='M 1,0 L 1,18 L 5.5,13.5 L 9,20 L 12,18.5 L 8.5,12 L 15,12 Z' />");
+            content.Children.Add(pointer);
+        }
         else content.Children.Add(_icon);
-        content.Children.Add(_label);
-        _button = Command is ToolbarCommand.Annotate or ToolbarCommand.Eraser ? new ToggleButton() : new Button();
+        if (Command == ToolbarCommand.Pages)
+        {
+            _pageLabelBox = new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly,
+                Child = _label,
+            };
+            content.Children.Add(_pageLabelBox);
+        }
+        else content.Children.Add(_label);
+        _button = Command is ToolbarCommand.Annotate or ToolbarCommand.Eraser or ToolbarCommand.SelectPointer ? new ToggleButton() : new Button();
         _button.Content = content;
         _button.MinWidth = 44; _button.MinHeight = 44;
         _button.Padding = new Thickness(10, 8, 10, 8);
@@ -95,6 +113,26 @@ public sealed partial class ToolbarButton : UserControl
         button.AddHandler(UIElement.PointerPressedEvent,
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => button.CancelDirectManipulations()), true);
     }
+    internal void SetSquareSize()
+    {
+        Width = Height = SquareSize;
+        if (_pageLabelBox is not null)
+            _pageLabelBox.MaxWidth = SquareSize - 8;
+        else
+        {
+            _label.MaxWidth = SquareSize - 8;
+            _label.TextTrimming = TextTrimming.CharacterEllipsis;
+        }
+        if (_button is not null)
+        {
+            _button.Padding = new Thickness(3);
+            _button.Width = _button.Height = Command == ToolbarCommand.Pages ? SquareSize - 2 : SquareSize;
+            ToolTipService.SetToolTip(_button, Label);
+        }
+        if (Command == ToolbarCommand.Pages && _host.Children.Count > 0 && _host.Children[0] is Border frame)
+            frame.Margin = new Thickness(0);
+    }
+
     internal void MatchSize(double width, double height)
     {
         if (_button is null) return;
@@ -116,6 +154,11 @@ public sealed partial class ToolbarButton : UserControl
         _label.FontSize = 14;
         Label = total > 0 ? $"{current} / {total}" : $"{current} / —";
         _label.Visibility = Visibility.Visible;
+        if (_button is not null)
+        {
+            ToolTipService.SetToolTip(_button, Label);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(_button, Label);
+        }
     }
     public void SetChecked(bool value) { _normalChecked = value; if (!_guidePreview && _button is ToggleButton toggle) toggle.IsChecked = value; }
 }

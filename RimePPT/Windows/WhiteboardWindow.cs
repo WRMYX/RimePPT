@@ -38,6 +38,8 @@ public sealed class WhiteboardWindow : Window
     private StrokeData[]? _eraseBefore;
     private InkRenderer? _renderer;
     private int _page = 1, _pageCount = 1;
+    private bool _selectionMode = AppSettings.Instance.UseSelectionArrow;
+    private bool _pointerSelected;
     private bool _erase, _closed, _closeAllowed, _prompting, _exporting, _dirty;
     public static bool IsOpen => _instance is not null;
     public static void Open()
@@ -47,14 +49,33 @@ public sealed class WhiteboardWindow : Window
         App.SetWhiteboardMode(true);
     }
     private InkViewport Viewport => new((float)_canvas.ActualWidth, (float)_canvas.ActualHeight);
+    internal static bool IsToolSelected(ToolbarCommand command) =>
+        _instance is { _pointerSelected: false } board && board._erase == (command == ToolbarCommand.Eraser);
+
+    internal static bool SyncInteractionMode()
+    {
+        if (_instance is not { } board) return false;
+        bool selectionMode = AppSettings.Instance.UseSelectionArrow;
+        if (board._selectionMode == selectionMode) return false;
+        board.FinishAll();
+        board._selectionMode = selectionMode;
+        if (!selectionMode && board._pointerSelected)
+        {
+            board._pointerSelected = false;
+            board._erase = false;
+        }
+        return true;
+    }
+
     internal static async Task HandleCommandAsync(ToolbarCommand command, ToolbarWindow toolbar)
     {
         var board = _instance; if (board is null || board._exporting) return;
         board.FinishAll();
         switch (command)
         {
-            case ToolbarCommand.Annotate: board._erase = false; break;
-            case ToolbarCommand.Eraser: board._erase = true; break;
+            case ToolbarCommand.SelectPointer: board._pointerSelected = true; break;
+            case ToolbarCommand.Annotate: board._pointerSelected = false; board._erase = false; break;
+            case ToolbarCommand.Eraser: board._pointerSelected = false; board._erase = true; break;
             case ToolbarCommand.Prev: if (board._page > 1) board.SetPage(board._page - 1); break;
             case ToolbarCommand.Next:
                 if (board._closed) return;
@@ -157,13 +178,15 @@ public sealed class WhiteboardWindow : Window
         if (_instance is not { } board) return;
         foreach (var item in App.ActiveToolbars)
         {
-            item.SetCommandChecked(ToolbarCommand.Annotate, !board._erase);
-            item.SetCommandChecked(ToolbarCommand.Eraser, board._erase);
+            item.SetCommandChecked(ToolbarCommand.Annotate, !board._pointerSelected && !board._erase);
+            item.SetCommandChecked(ToolbarCommand.Eraser, !board._pointerSelected && board._erase);
+            item.SetCommandChecked(ToolbarCommand.SelectPointer, board._pointerSelected);
             item.UpdatePresentation(board._page, board._pageCount, board._history.CanUndo(board._page), board._history.CanRedo(board._page));
         }
     }
     public WhiteboardWindow()
     {
+        _pointerSelected = _selectionMode;
         _animationTimer.Tick += (_, _) => { _canvas.Invalidate(); if (_renderer?.IsAnimating != true) _animationTimer.Stop(); };
         Closed += (_, _) => { _lifetime.Cancel(); _animationTimer.Stop(); _lifetime.Dispose(); };
         Title = "RimePPT 独立画板"; _shapeTimer.Tick += OnShapeFrame; _history = new(_pages);
@@ -247,6 +270,7 @@ public sealed class WhiteboardWindow : Window
     private void Press(object sender, PointerRoutedEventArgs e)
     {
         if (_closed || _exporting || !Viewport.IsValid || !e.GetCurrentPoint(_canvas).IsInContact) return;
+        if (_pointerSelected && AppSettings.Instance.UseSelectionArrow) return;
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse && !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed) return;
         if (!_canvas.CapturePointer(e.Pointer)) return;
         var settings = AppSettings.Instance;

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -40,6 +41,7 @@ namespace RimePPT.Windows
             [ToolbarCommand.NewBoardPage] = ("\uE710", "新增页"),
             [ToolbarCommand.Whiteboard] = ("\uE70F", "画板"),
             [ToolbarCommand.QuickLaunch] = ("\uE8A7", "启动"),
+            [ToolbarCommand.CollapseToolbar] = ("\uE70D", "收起"),
         };
 
 
@@ -51,6 +53,12 @@ namespace RimePPT.Windows
         private ToolbarWindow? _detachedExit;
         private ToolbarWindow? _placementOwner;
         private readonly bool _exitOnly;
+        private bool _collapsed;
+        private bool _changingVisibility;
+        private ToolArrowWindow? _expandArrow;
+        private ToolbarWindow[]? _collapseGroup;
+        private bool _restoreCompanions;
+        private readonly Border _backgroundLayer;
         internal void SetWhiteboardContent(bool enabled)
         {
             _detachedExit?.Dismiss(); _detachedExit = null;
@@ -65,11 +73,19 @@ namespace RimePPT.Windows
                 _ => new[] { ToolbarCommand.Annotate, ToolbarCommand.Eraser, ToolbarCommand.Undo,
                     ToolbarCommand.Redo, ToolbarCommand.Tools, ToolbarCommand.ExitShow }
             };
-            FillList(_layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail ? SideList : BottomList, commands);
-            if (!enabled) AddPinnedLaunchers(_layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail ? SideList : BottomList);
+            var list = _layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail ? SideList : BottomList;
+            if (enabled && _configuredCommands.Contains(ToolbarCommand.CollapseToolbar))
+            {
+                var boardCommands = commands.ToList();
+                boardCommands.Insert(boardCommands.IndexOf(ToolbarCommand.ExitShow), ToolbarCommand.CollapseToolbar);
+                commands = boardCommands;
+            }
+            FillList(list, commands, enabled);
+            if (!enabled) AddPinnedLaunchers(list);
+            UpdateInteractionControls();
             if (enabled && _buttons.FirstOrDefault(x => x.Command == ToolbarCommand.ExitShow) is { } exit) { exit.Label = "返回"; ToolTipService.SetToolTip(exit, "返回 PPT"); }
             ApplySettings();
-            if (!enabled && _detachedExit is not null && _targetArea is not null)
+            if (!enabled && !_collapsed && !_changingVisibility && _detachedExit is not null && _targetArea is not null)
             {
                 _detachedExit._firstPlacement = false; _detachedExit.ShowOn(_targetArea); PositionDetachedExit();
             }
@@ -101,7 +117,7 @@ namespace RimePPT.Windows
             _layout = layout;
             _exitOnly = exitOnly;
             InitializeComponent();
-            SystemBackdrop = new DesktopAcrylicBackdrop();
+            new TransparentBackdrop().Attach(this);
             BuildContent(commands);
 
             if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -125,9 +141,12 @@ namespace RimePPT.Windows
                 if (_placementOwner is { } owner) owner.RootGrid.DispatcherQueue.TryEnqueue(owner.UpdatePlacement);
             };
 
-            ThemeResources.Attach(this, RootGrid, HostCard());
+            var card = HostCard();
+            _backgroundLayer = new Border { CornerRadius = card.CornerRadius, IsHitTestVisible = false };
+            RootGrid.Children.Insert(0, _backgroundLayer);
+            ThemeResources.Attach(this, RootGrid, card, _backgroundLayer);
             ApplyTheme();
-            Closed += (_, _) => { CancelFirstFrameNotification(); _toolArrow?.Dismiss(); _toolArrow = null; _detachedExit?.Dismiss(); _detachedExit = null; };
+            Closed += (_, _) => { CancelFirstFrameNotification(); _expandArrow?.Dismiss(); _toolArrow?.Dismiss(); _toolArrow = null; _detachedExit?.Dismiss(); _detachedExit = null; };
         }
 
         /// <summary>工具条布局（供 App 定位批注箭头窗）。</summary>
@@ -221,18 +240,27 @@ namespace RimePPT.Windows
             }
             if (pageChanged) { _lastCurrent = current; _lastTotal = total; UpdatePlacement(); }
         }
-        public async void Dismiss()
+        public async void Dismiss(bool restoreCompanions = false)
         {
             if (_closing) return;
             _closing = true; RootGrid.IsHitTestVisible = false;
+            _restoreCompanions = restoreCompanions;
+            if (restoreCompanions && _collapsed) _ = ExpandGroupAsync();
+            _expandArrow?.Dismiss(); _expandArrow = null;
             _toolArrow?.Dismiss(); _toolArrow = null;
-            try { if (_targetArea is not null) await ToolbarEntranceAnimator.ExitAsync(this, _layout, _targetArea.OuterBounds); }
+            try { if (_targetArea is not null && AppWindow.IsVisible) await ToolbarEntranceAnimator.ExitAsync(this, _layout, _targetArea.OuterBounds); }
             catch (Exception ex) { CrashReporter.Log($"toolbar exit: {ex.Message}"); }
             finally { Close(); }
         }
-        public void RaiseArrow() { _toolArrow?.Raise(); if (_detachedExit is not null) WindowPlumbing.RaiseToTopmost(_detachedExit); }
+        public void RaiseArrow()
+        {
+            _toolArrow?.Raise();
+            _expandArrow?.Raise();
+            if (_detachedExit is { AppWindow.IsVisible: true } exit) WindowPlumbing.RaiseToTopmost(exit);
+        }
         public FrameworkElement? GetToolSettingsTarget(ToolbarCommand command)
-            => _arrowCommand == command ? _toolArrow?.SettingsTarget : null;
+            => AppSettings.Instance.UseSelectionArrow ? GetCommandTarget(command)
+                : _arrowCommand == command ? _toolArrow?.SettingsTarget : null;
         public (global::Windows.Foundation.Point Anchor, bool PointRight) GetSettingsAnchor(ToolbarCommand command)
             => _arrowCommand == command && _toolArrow is not null ? _toolArrow.SettingsAnchor() : GetButtonAnchor(command);
 
@@ -270,7 +298,7 @@ namespace RimePPT.Windows
             if (SideList.Items.Count == 0 && BottomList.Items.Count == 0) return;
             _targetArea = area;
             WindowPlumbing.ApplyPointerNoActivate(this);
-            WindowPlumbing.EnableTransparency(this);
+            WindowPlumbing.EnableTransparency(this, enableBlur: false);
             WindowPlumbing.RemoveWindowBorder(this);
             WindowPlumbing.RemoveResizableFrame(this);
             _firstPlacement = true;
@@ -363,6 +391,11 @@ namespace RimePPT.Windows
                 if (_arrowCommand == command) { _toolArrow?.Hide(); _arrowCommand = null; }
                 return;
             }
+            if (AppSettings.Instance.UseSelectionArrow || _collapsed)
+            {
+                _toolArrow?.Hide(); _arrowCommand = null;
+                return;
+            }
             if (isChecked)
             {
                 _arrowCommand = command;
@@ -393,14 +426,17 @@ namespace RimePPT.Windows
             (vertical ? SideCard : BottomCard).Visibility = Visibility.Visible;
             FillList(vertical ? SideList : BottomList, commands);
             AddPinnedLaunchers(vertical ? SideList : BottomList);
+            UpdateInteractionControls();
         }
 
-        private void FillList(Microsoft.UI.Xaml.Controls.ItemsControl list, IReadOnlyList<ToolbarCommand> commands)
+        private bool IsBottom => _layout is ToolbarLayout.BottomLeft or ToolbarLayout.BottomCenter or ToolbarLayout.BottomRight;
+
+        private void FillList(Microsoft.UI.Xaml.Controls.ItemsControl list, IReadOnlyList<ToolbarCommand> commands, bool whiteboard = false)
         {
             foreach (var command in commands)
             {
                 var settings = AppSettings.Instance;
-                if (!_exitOnly && command == ToolbarCommand.ExitShow && settings.DeveloperModeEnabled && settings.SeparateExitToolbarEnabled && !WhiteboardWindow.IsOpen && commands.Count > 1)
+                if (!_exitOnly && command == ToolbarCommand.ExitShow && settings.DeveloperModeEnabled && settings.SeparateExitToolbarEnabled && !whiteboard && commands.Count > 1)
                 {
                     _detachedExit = new ToolbarWindow(_layout, new[] { ToolbarCommand.ExitShow }, true);
                     _detachedExit._placementOwner = this;
@@ -415,10 +451,148 @@ namespace RimePPT.Windows
                         Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
                 }
                 var (glyph, label) = ButtonInfo[command];
+                if (command == ToolbarCommand.CollapseToolbar)
+                    glyph = _layout == ToolbarLayout.LeftRail ? "\uE76B"
+                        : _layout == ToolbarLayout.RightRail ? "\uE76C" : glyph;
                 var button = new ToolbarButton { Icon = glyph, Label = label, Command = command };
+                if (IsBottom) button.SetSquareSize();
                 button.Clicked += OnButtonClicked;
                 _buttons.Add(button);
                 list.Items.Add(button);
+            }
+        }
+
+        internal void UpdateInteractionControls()
+        {
+            if (_exitOnly || _closing) return;
+            var list = IsBottom ? BottomList : SideList;
+            var pointer = _buttons.FirstOrDefault(button => button.Command == ToolbarCommand.SelectPointer);
+            bool showPointer = AppSettings.Instance.UseSelectionArrow &&
+                _buttons.Any(button => button.Command is ToolbarCommand.Annotate or ToolbarCommand.Eraser);
+            if (showPointer == (pointer is not null)) return;
+            if (pointer is not null)
+            {
+                list.Items.Remove(pointer);
+                _buttons.Remove(pointer);
+                return;
+            }
+
+            pointer = new ToolbarButton { Label = "鼠标", Command = ToolbarCommand.SelectPointer };
+            if (IsBottom) pointer.SetSquareSize();
+            pointer.Clicked += OnButtonClicked;
+            _buttons.Add(pointer);
+            list.Items.Insert(0, pointer);
+        }
+
+        private async Task CollapseAsync()
+        {
+            if (_closing || _collapsed || _changingVisibility || _targetArea is not { } area) return;
+            App.CloseToolbarMenus();
+            _restoreCompanions = false;
+            _collapseGroup = _layout == ToolbarLayout.BottomCenter && AppSettings.Instance.CollapseAllBottomToolbars
+                ? App.ActiveToolbars.Where(toolbar => toolbar.IsBottom).ToArray()
+                : new[] { this };
+            await Task.WhenAll(_collapseGroup.Select(toolbar => toolbar.HideForCollapseAsync()));
+            if (_closing || !_collapsed || _restoreCompanions)
+            {
+                if (!_closing || _restoreCompanions) await ExpandGroupAsync();
+                return;
+            }
+            try
+            {
+                _expandArrow ??= new ToolArrowWindow(this, async _ => await ExpandGroupAsync(), expandArea: area);
+                _expandArrow.ShowFor(ToolbarCommand.CollapseToolbar);
+            }
+            catch (Exception ex)
+            {
+                CrashReporter.Report(ex, "toolbar-expand-arrow");
+                await ExpandGroupAsync();
+            }
+        }
+
+        internal void RestoreOnLayoutChange()
+        {
+            if (_collapseGroup is null) return;
+            _restoreCompanions = true;
+            if (_collapsed) _ = ExpandGroupAsync();
+        }
+
+        private async Task ExpandGroupAsync()
+        {
+            if (_collapseGroup is not { } group) return;
+            _collapseGroup = null;
+            _expandArrow?.Hide();
+            await Task.WhenAll(group.Select(toolbar => toolbar.ExpandAsync()));
+            if (!_closing) App.RefreshToolbarToolSelection();
+        }
+
+        private async Task HideForCollapseAsync()
+        {
+            if (_closing || _collapsed || _changingVisibility || !AppWindow.IsVisible || _targetArea is not { } area) return;
+            _changingVisibility = true;
+            RootGrid.IsHitTestVisible = false;
+            var exit = _detachedExit;
+            if (exit is not null) exit.RootGrid.IsHitTestVisible = false;
+            try
+            {
+                _toolArrow?.Hide(); _arrowCommand = null;
+                var motion = ToolbarEntranceAnimator.ExitAsync(this, _layout, area.OuterBounds, reverseEntrance: true);
+                if (exit is { AppWindow.IsVisible: true })
+                    await Task.WhenAll(motion, ToolbarEntranceAnimator.ExitAsync(exit, _layout, area.OuterBounds, reverseEntrance: true));
+                else
+                    await motion;
+                if (_closing) return;
+                _collapsed = true;
+                AppWindow.Hide();
+                _detachedExit?.AppWindow.Hide();
+
+            }
+            catch (Exception ex)
+            {
+                CrashReporter.Report(ex, "toolbar-collapse");
+                if (!_closing)
+                {
+                    _collapsed = false;
+                    ShowOn(area);
+                    BeginEntrance();
+                }
+            }
+            finally
+            {
+                _changingVisibility = false;
+                if (!_closing)
+                {
+                    RootGrid.IsHitTestVisible = true;
+                    if (_detachedExit is not null) _detachedExit.RootGrid.IsHitTestVisible = true;
+                }
+            }
+        }
+
+        private async Task ExpandAsync()
+        {
+            if (_closing || !_collapsed || _changingVisibility || _targetArea is not { } area) return;
+            _changingVisibility = true;
+            RootGrid.IsHitTestVisible = false;
+            try
+            {
+                _collapsed = false;
+                ShowOn(area);
+                BeginEntrance();
+                await WaitForEntranceAsync();
+            }
+            catch (Exception ex)
+            {
+                CrashReporter.Report(ex, "toolbar-expand");
+                if (!_closing && !AppWindow.IsVisible)
+                {
+                    UpdatePlacement();
+                    AppWindow.Show(false);
+                }
+            }
+            finally
+            {
+                _changingVisibility = false;
+                if (!_closing) RootGrid.IsHitTestVisible = true;
             }
         }
 
@@ -427,20 +601,23 @@ namespace RimePPT.Windows
             return _layout == ToolbarLayout.LeftRail || _layout == ToolbarLayout.RightRail ? SideCard : BottomCard;
         }
 
-        private void OnButtonClicked(object? sender, ToolbarCommand command)
+        private async void OnButtonClicked(object? sender, ToolbarCommand command)
         {
-            ToolbarClicked?.Invoke(this, command);
+            if (_changingVisibility) return;
+            if (command == ToolbarCommand.CollapseToolbar) await CollapseAsync();
+            else ToolbarClicked?.Invoke(this, command);
         }
 
         private void ApplyTheme()
         {
             RootGrid.RequestedTheme = _theme;
             HostCard().BorderThickness = new Thickness(1);
+            _backgroundLayer.Opacity = AppSettings.Instance.ToolbarBackgroundOpacity / 100d;
         }
 
         private void UpdatePlacement()
         {
-            if (_targetArea is null || _closing)
+            if (_targetArea is null || _closing || _collapsed)
             {
                 return;
             }
@@ -455,7 +632,7 @@ namespace RimePPT.Windows
                 if (side) card.Width = sizingOwner.AppWindow.Size.Width / scale;
                 else card.Height = sizingOwner.AppWindow.Size.Height / scale;
                 var sample = sizingOwner._buttons.FirstOrDefault(x => x.Command != ToolbarCommand.Pages);
-                if (sample is not null)
+                if (sample is not null && !IsBottom)
                 {
                     sample.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
                     var ownerCard = sizingOwner.HostCard();

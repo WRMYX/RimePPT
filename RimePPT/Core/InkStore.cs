@@ -9,7 +9,7 @@ namespace RimePPT.Core
 {
     /// <summary>
     /// 侧车墨迹库：每份课件一个 JSON 文件，存于 %LOCALAPPDATA%\RimePPT\Ink\，
-    /// 文件名 = 课件内容 SHA-256。查找先按内容哈希，未命中再按保存时的路径兜底。
+    /// 文件名 = 课件内容 SHA-256。恢复时核对课件内容哈希。
     /// </summary>
     public static class InkStore
     {
@@ -22,34 +22,17 @@ namespace RimePPT.Core
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "RimePPT", "Ink");
 
-        public static async Task<InkDocument?> TryLoadAsync(string pptxPath)
+        public static Task<InkDocument?> TryLoadAsync(string pptxPath) => TryLoadAsync(pptxPath, Directory);
+
+        internal static async Task<InkDocument?> TryLoadAsync(string pptxPath, string archiveDirectory)
         {
             try
             {
                 var hash = await HashFileAsync(pptxPath);
 
-                // 主键：内容哈希
-                var primary = Path.Combine(Directory, hash + ".ink.json");
-                var doc = await TryReadAsync(primary);
-                if (doc is not null)
-                {
-                    return doc;
-                }
-
-                // 兜底：保存时的路径匹配（课件被移动/改名，内容未变的情况由主键覆盖；
-                // 这里处理的是"内容变了但路径相同"之外的少见路径复用场景）
-                if (System.IO.Directory.Exists(Directory))
-                {
-                    foreach (var file in System.IO.Directory.GetFiles(Directory, "*.ink.json"))
-                    {
-                        doc = await TryReadAsync(file);
-                        if (doc is not null &&
-                            string.Equals(doc.PathHint, pptxPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return doc;
-                        }
-                    }
-                }
+                var path = Path.Combine(archiveDirectory, hash + ".ink.json");
+                var doc = await TryReadAsync(path);
+                return string.Equals(doc?.ContentHash, hash, StringComparison.OrdinalIgnoreCase) ? doc : null;
             }
             catch (Exception ex)
             {

@@ -11,7 +11,7 @@ namespace RimePPT.Services;
 
 public static class ToolbarEntranceAnimator
 {
-    private sealed record Motion(Window Window, PointInt32 Start, PointInt32 End, long Started, double Duration = 220, TaskCompletionSource? Completion = null);
+    private sealed record Motion(Window Window, PointInt32 Start, PointInt32 End, long Started, double Duration = 220, TaskCompletionSource? Completion = null, bool ReverseEntrance = false);
     private static readonly Dictionary<Window, Motion> Motions = new();
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Window, object> Observed = new();
     private static void Observe(Window window)
@@ -53,7 +53,7 @@ public static class ToolbarEntranceAnimator
         if (Motions.Remove(window, out var motion)) motion.Completion?.TrySetResult();
         if (Motions.Count == 0) Timer.Stop();
     }
-    public static Task ExitAsync(Window window, ToolbarLayout layout, RectInt32 bounds)
+    public static Task ExitAsync(Window window, ToolbarLayout layout, RectInt32 bounds, bool reverseEntrance = false)
     {
         Cancel(window);
         if (!new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return Task.CompletedTask;
@@ -65,7 +65,7 @@ public static class ToolbarEntranceAnimator
             _ => new PointInt32(start.X, bounds.Y + bounds.Height)
         };
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Motions[window] = new(window, start, end, Stopwatch.GetTimestamp(), 180, completion);
+        Motions[window] = new(window, start, end, Stopwatch.GetTimestamp(), reverseEntrance ? 300 : 180, completion, reverseEntrance);
         Observe(window);
         Timer.Start();
         return completion.Task;
@@ -82,7 +82,7 @@ public static class ToolbarEntranceAnimator
             try
             {
             double t = Math.Clamp(Stopwatch.GetElapsedTime(motion.Started).TotalMilliseconds / motion.Duration, 0, 1);
-            double eased = 1 - Math.Pow(1 - t, 3);
+            double eased = motion.ReverseEntrance ? Math.Pow(t, 3) : 1 - Math.Pow(1 - t, 3);
             motion.Window.AppWindow.Move(new((int)Math.Round(motion.Start.X + (motion.End.X - motion.Start.X) * eased), (int)Math.Round(motion.Start.Y + (motion.End.Y - motion.Start.Y) * eased)));
             if (t >= 1) Cancel(motion.Window);
             }

@@ -19,5 +19,7 @@
         Whiteboard,
         QuickLaunch,
         NewBoardPage,
+        SelectPointer,
+        CollapseToolbar,
     }
 }

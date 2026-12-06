@@ -186,6 +186,7 @@ public sealed class AnnotationWindow : Window
                 slideIndex < _activeSlide ? settings.InkFadeDurationMs : settings.InkNextFadeDurationMs,
                 slideIndex < _activeSlide ? settings.InkReplayDurationMs : settings.InkNextReplayDurationMs);
             if (_renderer.IsAnimating) _animationTimer.Start();
+            else _animationTimer.Stop();
         }
         else StopAnimation();
         _activeSlide = slideIndex; _eraser.Reset(); _eraserPosition = null;

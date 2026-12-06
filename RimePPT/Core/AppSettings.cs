@@ -48,6 +48,9 @@ namespace RimePPT.Core
         /// <summary>任何设置变更并保存后触发（改属性后需手动调用 Save()）。</summary>
         public static event EventHandler? SettingsChanged;
 
+        public int ToolbarBackgroundOpacity { get; set; } = 100;
+        public bool UseSelectionArrow { get; set; }
+        public bool CollapseAllBottomToolbars { get; set; } = true;
         public string Theme { get; set; } = "auto"; // light / dark / auto（跟随系统）
         public bool TouchFriendlyTrayMenu { get; set; } = true;
         public bool ShowToolbarText { get; set; } = true;
@@ -100,8 +103,26 @@ namespace RimePPT.Core
         {
             if (!Enum.IsDefined(layout)) throw new ArgumentOutOfRangeException(nameof(layout));
             NormalizeToolbarConfiguration();
-            ToolbarCommandsByLayout![layout] = ToolbarConfiguration.Normalize(commands);
+            ToolbarCommandsByLayout![layout] = ToolbarConfiguration.Normalize(layout, commands);
         }
+        internal void AddToolbarCommand(ToolbarLayout layout, ToolbarCommand command)
+        {
+            var commands = GetToolbarCommands(layout).ToList();
+            if (commands.Contains(command) || !ToolbarConfiguration.IsAvailable(layout, command)) return;
+            if (command != ToolbarCommand.CollapseToolbar || layout != ToolbarLayout.BottomCenter)
+            {
+                commands.Add(command);
+                SetToolbarCommands(layout, commands);
+                return;
+            }
+            var order = GetToolbarItemOrder(layout).ToList();
+            int index = order.IndexOf(CommandKey(ToolbarCommand.ExitShow));
+            order.Insert(index >= 0 ? index : order.Count, CommandKey(command));
+            commands.Add(command);
+            SetToolbarCommands(layout, commands);
+            SetToolbarItemOrder(layout, order);
+        }
+
         private void NormalizeToolbarConfiguration()
         {
             bool migrate = ToolbarCommandsByLayout is null;
@@ -109,9 +130,9 @@ namespace RimePPT.Core
             foreach (ToolbarLayout layout in Enum.GetValues<ToolbarLayout>())
             {
                 if (ToolbarCommandsByLayout.TryGetValue(layout, out var commands))
-                    ToolbarCommandsByLayout[layout] = ToolbarConfiguration.Normalize(commands);
+                    ToolbarCommandsByLayout[layout] = ToolbarConfiguration.Normalize(layout, commands);
                 else ToolbarCommandsByLayout[layout] = migrate && VisibleToolbarCommands is not null
-                    ? ToolbarConfiguration.Normalize(ToolbarConfiguration.LegacyCandidates(layout).Where(IsToolbarVisible))
+                    ? ToolbarConfiguration.Normalize(layout, ToolbarConfiguration.LegacyCandidates(layout).Where(IsToolbarVisible))
                     : ToolbarConfiguration.Defaults(layout);
             }
             foreach (var layout in ToolbarCommandsByLayout.Keys.Where(x => !Enum.IsDefined(x)).ToArray())
@@ -119,6 +140,7 @@ namespace RimePPT.Core
         }
         public InkBackend InkBackend { get; set; } = InkBackend.Rime;
         public bool DeveloperModeEnabled { get; set; }
+        public bool DeveloperNoticeSeen { get; set; }
         public bool ExitSeparatorEnabled { get; set; }
         public bool SeparateExitToolbarEnabled { get; set; }
         public void ResetPenDefaults()
@@ -173,6 +195,7 @@ namespace RimePPT.Core
             PenThickness = double.IsFinite(PenThickness) ? Math.Clamp(PenThickness, 2, 20) : 4;
             EraserWidthDip = double.IsFinite(EraserWidthDip) ? Math.Clamp(EraserWidthDip, 16, 160) : 56;
             EraserSizeDip = double.IsFinite(EraserHeightDip) ? Math.Clamp(EraserHeightDip, 24, 160) : 72;
+            ToolbarBackgroundOpacity = Math.Clamp(ToolbarBackgroundOpacity, 0, 100);
             if (Theme is not ("auto" or "light" or "dark")) Theme = "auto";
         }
         public bool RunAtStartup { get; set; } = true;
@@ -190,7 +213,8 @@ namespace RimePPT.Core
 
         // 可空且无初始化值：JSON 缺该字段时保持 null（属性初始化器对"缺失字段"
         // 同样生效，不能用来表达默认），据此做一次性迁移
-        public int? SettingsVersion { get; set; }
+        private const int CurrentSettingsVersion = 6;
+        public int? SettingsVersion { get; set; } = CurrentSettingsVersion;
 
         /// <summary>按固定顺序返回启用的工具条布局（真实放映 / 预览 / 重建共用）。</summary>
         public ToolbarLayout[] GetEnabledToolbarLayouts()
@@ -239,7 +263,7 @@ namespace RimePPT.Core
                 }
 
                 _instance.Validate();
-                _instance.SettingsVersion = 4;
+                _instance.SettingsVersion = CurrentSettingsVersion;
 
                 return _instance;
             }
@@ -266,8 +290,20 @@ namespace RimePPT.Core
             if (!existing.TryGetProperty("InkBackend", out _)) settings.InkBackend = InkBackend.Rime;
             if (settings.ToolbarCommandsByLayout is null)
                 settings.ToolbarCommandsByLayout = Enum.GetValues<ToolbarLayout>().ToDictionary(x => x,
-                    x => ToolbarConfiguration.Normalize(ToolbarConfiguration.LegacyCandidates(x).Where(settings.IsToolbarVisible)));
-            settings.Validate(); return settings;
+                    x => ToolbarConfiguration.Normalize(x, ToolbarConfiguration.LegacyCandidates(x).Where(settings.IsToolbarVisible)));
+            settings.Validate();
+            if (!existing.TryGetProperty(nameof(SettingsVersion), out _) || (settings.SettingsVersion ?? 0) < CurrentSettingsVersion)
+            {
+                foreach (var layout in Enum.GetValues<ToolbarLayout>())
+                {
+                    var commands = settings.GetToolbarCommands(layout);
+                    if (!commands.Contains(ToolbarCommand.CollapseToolbar)) continue;
+                    settings.SetToolbarCommands(layout, commands.Where(x => x != ToolbarCommand.CollapseToolbar));
+                    settings.GetToolbarItemOrder(layout);
+                }
+                settings.SettingsVersion = CurrentSettingsVersion;
+            }
+            return settings;
         }
 
         public void NotifyChanged()

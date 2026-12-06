@@ -12,7 +12,7 @@ public sealed partial class SettingsWindow
     }
     private int _developerClicks;
     private DateTime _developerLastClick;
-    private bool _developerNoticeShown;
+    private bool _developerNoticeOpening;
     private void InitializeDeveloperSettings()
     {
         DeveloperNav.Visibility = AppSettings.Instance.DeveloperModeEnabled ? Visibility.Visible : Visibility.Collapsed;
@@ -47,7 +47,7 @@ public sealed partial class SettingsWindow
             changing = true; separator.IsOn = false; separate.IsOn = false; changing = false;
             var s = AppSettings.Instance; s.DeveloperModeEnabled = false;
             s.ExitSeparatorEnabled = false; s.SeparateExitToolbarEnabled = false; s.Save();
-            DeveloperNav.Visibility = Visibility.Collapsed; Nav.SelectedItem = Nav.MenuItems[0]; _developerNoticeShown = false;
+            DeveloperNav.Visibility = Visibility.Collapsed; Nav.SelectedItem = Nav.MenuItems[0];
         };
         tests.Children.Add(exit);
         var diagnostics = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MinHeight = 140, MaxHeight = 260, Text = "点击刷新查看首次放映耗时和透明批注层状态。" };
@@ -64,11 +64,27 @@ public sealed partial class SettingsWindow
     }
     private async void ShowDeveloperNotice()
     {
-        if (_developerNoticeShown || !AppSettings.Instance.DeveloperModeEnabled || WindowRoot.XamlRoot is null) return;
-        _developerNoticeShown = true;
-        try { await new ContentDialog { XamlRoot = WindowRoot.XamlRoot, Title = "恭喜你找到了一个小彩蛋",
-            Content = "开发者的调试页面。实验功能默认关闭，可自行开启或退出开发者调试。", CloseButtonText = "知道了" }.ShowAsync(); }
+        var settings = AppSettings.Instance;
+        if (_developerNoticeOpening || settings.DeveloperNoticeSeen || !settings.DeveloperModeEnabled || WindowRoot.XamlRoot is null) return;
+        _developerNoticeOpening = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = WindowRoot.XamlRoot,
+                Title = "恭喜你找到了一个小彩蛋",
+                Content = "开发者的调试页面。实验功能默认关闭，可自行开启或退出开发者调试。",
+                CloseButtonText = "知道了",
+            };
+            dialog.Opened += (_, _) =>
+            {
+                settings.DeveloperNoticeSeen = true;
+                settings.Persist();
+            };
+            await dialog.ShowAsync();
+        }
         catch (Exception ex) { CrashReporter.Report(ex, "developer-notice"); }
+        finally { _developerNoticeOpening = false; }
     }
     private async void OnPreviewUpdateProgress(object sender, RoutedEventArgs e)
     {

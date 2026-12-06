@@ -14,6 +14,7 @@ internal sealed class ToolArrowWindow : Window
 {
     private readonly TransparentBackdrop _backdrop = new();
     private readonly ToolbarWindow _owner;
+    private readonly DisplayArea? _expandArea;
     private ToolbarCommand _command;
     private readonly double _widthDip;
     private readonly double _heightDip;
@@ -25,9 +26,10 @@ internal sealed class ToolArrowWindow : Window
     private bool _visibleRequested, _warming, _prewarmed;
     public FrameworkElement SettingsTarget { get; }
 
-    public ToolArrowWindow(ToolbarWindow owner, Action<ToolbarCommand> openSettings)
+    public ToolArrowWindow(ToolbarWindow owner, Action<ToolbarCommand> invoke, DisplayArea? expandArea = null)
     {
         _owner = owner;
+        _expandArea = expandArea;
         bool side = owner.Layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail;
         _widthDip = side ? 28 : 56; _heightDip = side ? 56 : 28;
         double angle = owner.Layout == ToolbarLayout.LeftRail ? 0 : owner.Layout == ToolbarLayout.RightRail ? 180 : 270;
@@ -52,7 +54,8 @@ internal sealed class ToolArrowWindow : Window
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(arrow, direction);
         SettingsTarget = arrow;
-        arrow.Click += (_, _) => openSettings(_command);
+        RimePPT.Controls.ToolbarButton.ConfigureToolInput(arrow);
+        arrow.Click += (_, _) => invoke(_command);
         var card = new Border
         {
             Width = arrow.Width, Height = arrow.Height, CornerRadius = new CornerRadius(6),
@@ -90,8 +93,11 @@ internal sealed class ToolArrowWindow : Window
         _command = command; _target = _owner.GetCommandTarget(command);
         _visibleRequested = true;
         _root.RequestedTheme = (_owner.Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default;
-        Title = command == ToolbarCommand.Eraser ? "RimePPT 橡皮设置箭头" : "RimePPT 笔设置箭头";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SettingsTarget, command == ToolbarCommand.Eraser ? "打开橡皮设置" : "打开笔设置");
+        string action = _expandArea is not null ? "展开工具栏" : command == ToolbarCommand.Eraser ? "打开橡皮设置" : "打开笔设置";
+        Title = _expandArea is not null ? "RimePPT 展开工具栏"
+            : command == ToolbarCommand.Eraser ? "RimePPT 橡皮设置箭头" : "RimePPT 笔设置箭头";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SettingsTarget, action);
+        ToolTipService.SetToolTip(SettingsTarget, action);
         if (_warming)
         {
             _warming = false;
@@ -141,17 +147,28 @@ internal sealed class ToolArrowWindow : Window
     private void Place()
     {
         if (_closed || _placing || _warming || !_visibleRequested) return;
-        if (_owner.IsClosing || !_owner.AppWindow.IsVisible) { AppWindow.Hide(); return; }
-        if (_target is null || _target.ActualWidth <= 0 || _target.ActualHeight <= 0) return;
+        if (_owner.IsClosing || (_expandArea is null && !_owner.AppWindow.IsVisible)) { AppWindow.Hide(); return; }
+        if (_expandArea is null && (_target is null || _target.ActualWidth <= 0 || _target.ActualHeight <= 0)) return;
         _placing = true;
         try
         {
         double scale = (_owner.Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
         int width = (int)Math.Ceiling(_widthDip * scale), height = (int)Math.Ceiling(_heightDip * scale);
-        var (anchor, right) = _owner.GetButtonAnchor(_command);
         int x, y;
-        if (_owner.Layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail)
+        if (_expandArea is { } area)
         {
+            var bounds = area.OuterBounds;
+            int gap = (int)Math.Ceiling(8 * scale);
+            (x, y) = _owner.Layout switch
+            {
+                ToolbarLayout.LeftRail => (bounds.X + gap, bounds.Y + (bounds.Height - height) / 2),
+                ToolbarLayout.RightRail => (bounds.X + bounds.Width - width - gap, bounds.Y + (bounds.Height - height) / 2),
+                _ => (bounds.X + (bounds.Width - width) / 2, bounds.Y + bounds.Height - height - gap),
+            };
+        }
+        else if (_owner.Layout is ToolbarLayout.LeftRail or ToolbarLayout.RightRail)
+        {
+            var (anchor, right) = _owner.GetButtonAnchor(_command);
             int gap = (int)Math.Ceiling(4 * scale);
             x = right ? _owner.AppWindow.Position.X + _owner.AppWindow.Size.Width + gap : _owner.AppWindow.Position.X - width - gap;
             y = (int)anchor.Y - height / 2;
@@ -179,12 +196,16 @@ internal sealed class ToolArrowWindow : Window
             bool ready = await _backdrop.Ready.WaitAsync(TimeSpan.FromSeconds(5));
             if (ready) await TransparentBackdrop.WaitForFrameAsync(_root);
             if (_closed || version != _revealVersion || !_visibleRequested) return;
-            if (!ready || !_backdrop.IsReady) { AppWindow.Hide(); return; }
+            if ((!ready || !_backdrop.IsReady) && _expandArea is null) { AppWindow.Hide(); return; }
             WindowPlumbing.SetOpacity(this, 255);
         }
         catch (Exception ex)
         {
-            if (!_closed && version == _revealVersion) AppWindow.Hide();
+            if (!_closed && version == _revealVersion && _visibleRequested)
+            {
+                if (_expandArea is not null) WindowPlumbing.SetOpacity(this, 255);
+                else AppWindow.Hide();
+            }
             CrashReporter.Report(ex, "tool-arrow-first-frame");
         }
     }
