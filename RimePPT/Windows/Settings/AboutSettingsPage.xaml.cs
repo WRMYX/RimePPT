@@ -24,6 +24,8 @@ public sealed partial class AboutSettingsPage : Page
     private async void Open(string url) => await global::Windows.System.Launcher.LaunchUriAsync(new global::System.Uri(url));
     private void OnGitHub(object sender, RoutedEventArgs e) => Open("https://github.com/WRMYX/RimePPT");
     private void OnWebsite(object sender, RoutedEventArgs e) => Open("https://rimeppt.myxmjy.top");
+    private void OnTeamWebsite(object sender, RoutedEventArgs e) => Open("https://www.myxmjy.top");
+    private void OnTeamDocs(object sender, RoutedEventArgs e) => Open("https://docs.myxmjy.top");
     private void OnFeedback(object sender, RoutedEventArgs e) => Open("https://github.com/WRMYX/RimePPT/issues");
     private void DeveloperLogo_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
     {
