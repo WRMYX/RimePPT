@@ -45,6 +45,26 @@ $PublishedDirectory = [IO.Path]::GetFullPath($PublishedDirectory)
 foreach ($required in @('Updater/RimePPT.Updater.exe', 'Updater/RimePPT.Updater.pri', 'Updater/Microsoft.UI.Xaml.dll', 'Updater/coreclr.dll', 'RimePPT.exe', 'coreclr.dll', 'Microsoft.UI.Xaml.dll', 'RimePPT.pri')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PublishedDirectory $required))) { throw "Missing payload: $required" }
 }
+$supportImages = @(
+    'Assets/Support/WeChat-Dark.png'
+    'Assets/Support/WeChat-Light.png'
+    'Assets/Support/Alipay-Dark.png'
+    'Assets/Support/Alipay-Light.png'
+)
+function Assert-SupportImages([string]$Directory, [string]$StageName) {
+    foreach ($relativePath in $supportImages) {
+        $file = Join-Path $Directory $relativePath
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "${StageName}: missing support image $relativePath"
+        }
+        $source = Join-Path (Join-Path $projectRoot 'RimePPT') $relativePath
+        if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+            throw "${StageName}: support image differs from source: $relativePath"
+        }
+    }
+}
+Assert-SupportImages $PublishedDirectory 'Published payload'
+
 $assets = Join-Path $PublishedDirectory 'Assets'
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
 Copy-Item -LiteralPath (Get-ChildItem (Join-Path $projectRoot 'RimePPT\Assets') -Filter '*.png').FullName -Destination $assets
@@ -122,6 +142,7 @@ try {
 $validation = Join-Path $stage 'validation'
 & $makeappx unpack /p $package /d $validation
 if ($LASTEXITCODE -ne 0) { throw 'Signed package unpack validation failed.' }
+Assert-SupportImages $validation 'Unpacked MSIX'
 if ((Get-FileHash (Join-Path $PublishedDirectory 'RimePPT.exe')).Hash -ne (Get-FileHash (Join-Path $validation 'RimePPT.exe')).Hash) { throw 'Packaged executable differs from build.' }
 if (-not $Store) {
 Add-Type -AssemblyName System.Security.Cryptography.Pkcs

@@ -39,6 +39,8 @@
     <Content Include="Assets\Update-Portable.ps1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\MYXMJY-white.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\MYXMJY-black.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Update="Assets\Support\WeChat-Dark.png;Assets\Support\WeChat-Light.png;Assets\Support\Alipay-Dark.png;Assets\Support\Alipay-Light.png"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
