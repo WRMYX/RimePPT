@@ -394,7 +394,7 @@
                         </Grid>
                     </Border>
                     <InfoBar x:Name="OnboardingResetInfo" IsOpen="False" IsClosable="True" />
-                    <Border Style="{StaticResource CardBorder}" Padding="16">
+                    <Border x:Name="UpdateProgressPreviewCard" Style="{StaticResource CardBorder}" Padding="16">
                         <StackPanel Spacing="12">
                             <TextBlock Text="更新进度窗口测试" Style="{StaticResource SettingTitle}" />
                             <TextBlock Text="打开实际的原生 WinUI 更新窗口，模拟进度、完成或失败恢复。不会下载、安装或退出软件，测试期间可随时关闭窗口。" Style="{StaticResource SettingDesc}" />

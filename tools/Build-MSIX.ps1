@@ -3,7 +3,8 @@ param(
     [string]$PublishedDirectory = '',
     [string]$Version = '',
     [string]$OutputDirectory = '',
-    [switch]$Store
+    [switch]$Store,
+    [switch]$SlimSdk = $true
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -38,11 +39,11 @@ if (-not $PublishedDirectory) {
     $build = (Join-Path $stage 'build') + '\'
     # Build the self-contained desktop payload, then create its full-trust package
     # with MakeAppx; this avoids the SDK recipe task's dependency on Visual Studio.
-    & dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:OutputPath=$build" -p:WindowsPackageType=None -p:GenerateAppxPackageOnBuild=false -p:AppxPackageSigningEnabled=false --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -o $PublishedDirectory
+    & dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:OutputPath=$build" -p:WindowsPackageType=None -p:GenerateAppxPackageOnBuild=false -p:AppxPackageSigningEnabled=false --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -p:SkipPublishUpdater=true "-p:UseSlimSdk=$($SlimSdk.IsPresent.ToString().ToLowerInvariant())" -o $PublishedDirectory
     if ($LASTEXITCODE -ne 0) { throw 'MSIX payload publish failed.' }
 }
 $PublishedDirectory = [IO.Path]::GetFullPath($PublishedDirectory)
-foreach ($required in @('Updater/RimePPT.Updater.exe', 'Updater/RimePPT.Updater.pri', 'Updater/Microsoft.UI.Xaml.dll', 'Updater/coreclr.dll', 'RimePPT.exe', 'coreclr.dll', 'Microsoft.UI.Xaml.dll', 'RimePPT.pri')) {
+foreach ($required in @('RimePPT.exe', 'coreclr.dll', 'Microsoft.UI.Xaml.dll', 'RimePPT.pri')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PublishedDirectory $required))) { throw "Missing payload: $required" }
 }
 $supportImages = @(
@@ -98,6 +99,7 @@ foreach ($file in Get-ChildItem -LiteralPath $PublishedDirectory -File -Recurse)
     if ($relative -eq 'RimePPT.pri') { $relative = 'resources.pri' }
     if ($file.Extension -eq '.pdb' -or $relative -in @('AppxManifest.xml', 'Package.appxmanifest', 'AppxBlockMap.xml', 'AppxSignature.p7x', '[Content_Types].xml')) { continue }
     $firstDirectory = $relative.Split([IO.Path]::DirectorySeparatorChar)[0]
+    if ($firstDirectory -eq 'Updater') { continue }
     if ($file.Extension -eq '.mui' -or $file.Name.EndsWith('.resources.dll')) {
         try { $culture = [Globalization.CultureInfo]::GetCultureInfo($firstDirectory) } catch { $culture = $null }
         if ($culture -and $culture.Name -and $firstDirectory -notin $keepLanguages) { continue }
@@ -143,6 +145,11 @@ $validation = Join-Path $stage 'validation'
 & $makeappx unpack /p $package /d $validation
 if ($LASTEXITCODE -ne 0) { throw 'Signed package unpack validation failed.' }
 Assert-SupportImages $validation 'Unpacked MSIX'
+if (Test-Path -LiteralPath (Join-Path $validation 'Updater')) { throw 'The portable updater must not be included in MSIX packages.' }
+if ($SlimSdk) {
+    $unexpected = Get-ChildItem -LiteralPath $validation -File -Recurse | Where-Object Name -In @('DirectML.dll', 'onnxruntime.dll')
+    if ($unexpected) { throw "The slim MSIX contains ML runtime files: $($unexpected.Name -join ', ')" }
+}
 if ((Get-FileHash (Join-Path $PublishedDirectory 'RimePPT.exe')).Hash -ne (Get-FileHash (Join-Path $validation 'RimePPT.exe')).Hash) { throw 'Packaged executable differs from build.' }
 if (-not $Store) {
 Add-Type -AssemblyName System.Security.Cryptography.Pkcs

@@ -16,6 +16,7 @@ public sealed partial class SettingsWindow
     private void InitializeDeveloperSettings()
     {
         DeveloperNav.Visibility = AppSettings.Instance.DeveloperModeEnabled ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgressPreviewCard.Visibility = GitHubUpdateService.Channel == GitHubUpdateChannel.Portable ? Visibility.Visible : Visibility.Collapsed;
         DevLogo.Tapped += (_, _) =>
         {
             if (DateTime.UtcNow - _developerLastClick > TimeSpan.FromSeconds(3)) _developerClicks = 0;
@@ -88,19 +89,31 @@ public sealed partial class SettingsWindow
     }
     private async void OnPreviewUpdateProgress(object sender, RoutedEventArgs e)
     {
-        if (!AppSettings.Instance.DeveloperModeEnabled) return;
+        if (!AppSettings.Instance.DeveloperModeEnabled || GitHubUpdateService.Channel != GitHubUpdateChannel.Portable) return;
+        string? staged = null;
         try
         {
             string updater = System.IO.Path.Combine(AppContext.BaseDirectory, "Updater", "RimePPT.Updater.exe");
-            if (!System.IO.File.Exists(updater)) throw new System.IO.FileNotFoundException("找不到更新进度程序，请使用完整发布测试版。", updater);
+            if (System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "Updater", "layout.json")))
+            {
+                staged = System.IO.Directory.CreateTempSubdirectory("RimePPT-UpdaterPreview-").FullName;
+                updater = PortableUpdaterFiles.Prepare(AppContext.BaseDirectory, staged);
+            }
             var start = new System.Diagnostics.ProcessStartInfo(updater) { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetDirectoryName(updater)! };
             start.ArgumentList.Add((sender as Button)?.Tag as string == "error" ? "--preview-error" : "--preview-success");
             using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("无法打开更新进度测试窗口。");
+            if (staged is not null) await process.WaitForExitAsync();
         }
         catch (Exception ex)
         {
             CrashReporter.Report(ex, "update-progress-preview");
             await new ContentDialog { XamlRoot = WindowRoot.XamlRoot, Title = "无法打开测试窗口", Content = ex.Message, CloseButtonText = "知道了" }.ShowAsync();
+        }
+        finally
+        {
+            if (staged is not null)
+                try { System.IO.Directory.Delete(staged, recursive: true); }
+                catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { CrashReporter.Log(ex.Message); }
         }
     }
 }

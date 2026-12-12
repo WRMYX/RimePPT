@@ -57,11 +57,11 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2705" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.5.1" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
     <!-- Screen capture uses GDI+ independently of the tray implementation. -->
     <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
   </ItemGroup>
+  <Import Project="Build/WindowsAppSdk.props" />
 
   <!--
     Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
@@ -79,9 +79,9 @@
     <PublishTrimmed Condition="'$(Configuration)' == 'Debug'">False</PublishTrimmed>
     <PublishTrimmed Condition="'$(Configuration)' != 'Debug'">True</PublishTrimmed>
   </PropertyGroup>
-  <Target Name="PublishUpdater" BeforeTargets="ComputeFilesToPublish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-    <PropertyGroup><UpdaterOutput>$(MSBuildProjectDirectory)/../.tasks/updater-winui-runtime/</UpdaterOutput></PropertyGroup>
-    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)/../tools/RimePPT.Updater/RimePPT.Updater.csproj&quot; -c Release -r win-x64 --self-contained true -p:UseSharedCompilation=false -p:Platform=x64 -p:PublishSingleFile=false -p:WindowsAppSDKSelfContained=true -o &quot;$(UpdaterOutput)&quot;" />
+  <Target Name="PublishUpdater" BeforeTargets="ComputeFilesToPublish" Condition="'$(RuntimeIdentifier)' == 'win-x64' and '$(SkipPublishUpdater)' != 'true'">
+    <PropertyGroup><UpdaterOutput>$(MSBuildProjectDirectory)/../.tasks/updater-winui-runtime/$([System.Guid]::NewGuid())/</UpdaterOutput></PropertyGroup>
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)/../tools/RimePPT.Updater/RimePPT.Updater.csproj&quot; -c Release -r win-x64 --self-contained true -p:UseSharedCompilation=false -p:Platform=x64 -p:PublishSingleFile=false -p:WindowsAppSDKSelfContained=true -p:UseSlimSdk=$(UseSlimSdk) -o &quot;$(UpdaterOutput)&quot;" />
     <ItemGroup><UpdaterRuntimeFiles Include="$(UpdaterOutput)**/*"/><ResolvedFileToPublish Include="@(UpdaterRuntimeFiles)"><RelativePath>Updater/%(UpdaterRuntimeFiles.RecursiveDir)%(UpdaterRuntimeFiles.Filename)%(UpdaterRuntimeFiles.Extension)</RelativePath><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></ResolvedFileToPublish></ItemGroup>
   </Target>
   <Target Name="BuildOfficeAddinPayload" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">

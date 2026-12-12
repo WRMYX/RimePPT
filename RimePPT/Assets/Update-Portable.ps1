@@ -39,6 +39,38 @@ function Assert-PlainPath([string]$path) {
         $current = $parent
     }
 }
+function Get-UpdaterLayout([string]$root) {
+    $layout = Join-Path $root 'Updater\layout.json'
+    Assert-PlainPath $layout
+    if (Test-Path -LiteralPath $layout -PathType Leaf) {
+        (Get-Content -LiteralPath $layout -Raw -Encoding UTF8 | ConvertFrom-Json).files
+    }
+}
+function Get-ObsoleteUpdaterFiles {
+    $incoming = @(Get-UpdaterLayout $payload)
+    if ($incoming.Count -eq 0) { return }
+    $previous = @(Get-UpdaterLayout $target)
+    $knownLocals = @{}
+    foreach ($entry in $previous) {
+        if (-not $entry.shared) { $knownLocals[$entry.path] = $entry.sha256 }
+    }
+    $updaterRoot = Join-Path $target 'Updater'
+    $candidates = @($knownLocals.Keys) + @($incoming | Where-Object shared | ForEach-Object path)
+    foreach ($relative in $candidates | Sort-Object -Unique) {
+        if ([IO.Path]::IsPathRooted($relative) -or $relative.Contains(':') -or ($relative -split '[\\/]') -contains '..') { throw 'Invalid updater layout path.' }
+        $installed = [IO.Path]::GetFullPath((Join-Path $updaterRoot $relative))
+        if (-not $installed.StartsWith($updaterRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid updater file path.' }
+        $packagePath = 'Updater\' + $relative
+        if ((Test-Path -LiteralPath (Join-Path $payload $packagePath)) -or -not (Test-Path -LiteralPath $installed -PathType Leaf)) { continue }
+        Assert-PlainPath $installed
+        $actualHash = (Get-FileHash -LiteralPath $installed).Hash
+        if ($knownLocals.ContainsKey($relative) -and $actualHash -eq $knownLocals[$relative]) { $packagePath; continue }
+        # Legacy installs have no layout. Only remove copies matching their installed main runtime.
+        $mainFile = Join-Path $target $relative
+        Assert-PlainPath $mainFile
+        if ((Test-Path -LiteralPath $mainFile -PathType Leaf) -and $actualHash -eq (Get-FileHash -LiteralPath $mainFile).Hash) { $packagePath }
+    }
+}
 try {
     if ($target -eq [IO.Path]::GetPathRoot($target).TrimEnd('\') -or -not (Test-Path -LiteralPath (Join-Path $target 'RimePPT.exe'))) { throw 'Invalid installed application directory.' }
     Assert-PlainPath $target; Assert-PlainPath $payload; Assert-PlainPath $backup
@@ -63,13 +95,15 @@ try {
     try { $locked = $mutex.WaitOne(60000) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another application instance is running.' }
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    # Back up every replaced file before modifying any installed file.
+    # Back up both replacements and obsolete updater files before changing the installation.
+    $removals = @(Get-ObsoleteUpdaterFiles)
     $total = [double](($files | Measure-Object -Property Length -Sum).Sum)
     $backupTotal = 0.0
     foreach ($file in $files) {
         $existing = Join-Path $target $file.FullName.Substring($payload.Length + 1)
         if (Test-Path -LiteralPath $existing) { $backupTotal += (Get-Item -LiteralPath $existing).Length }
     }
+    foreach ($relative in $removals) { $backupTotal += (Get-Item -LiteralPath (Join-Path $target $relative)).Length }
     $done = 0.0
     Publish-Status 'backup' 0 'Backing up installed files.'
     foreach ($file in $files) {
@@ -88,11 +122,22 @@ try {
         Publish-Status 'backup' (100 * $done / [Math]::Max(1, $backupTotal)) $relative
         $modified.Add([pscustomobject]@{ Source = $file.FullName; Target = $destination; Backup = $old; Existed = $exists })
     }
+    foreach ($relative in $removals) {
+        $destination = Join-Path $target $relative
+        $old = Join-Path $backup $relative
+        Assert-PlainPath $destination; Assert-PlainPath $old
+        New-Item -ItemType Directory -Path (Split-Path $old -Parent) -Force | Out-Null
+        Copy-Item -LiteralPath $destination -Destination $old -Force
+        $done += (Get-Item -LiteralPath $old).Length
+        Publish-Status 'backup' (100 * $done / [Math]::Max(1, $backupTotal)) $relative
+        $modified.Add([pscustomobject]@{ Source = $null; Target = $destination; Backup = $old; Existed = $true })
+    }
     $modified | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $backup 'restore-manifest.json') -Encoding UTF8
     $ready = $true
     $done = 0.0
     Publish-Status 'install' 0 'Installing program files.'
     foreach ($file in $modified) {
+        if (-not $file.Source) { Remove-Item -LiteralPath $file.Target; continue }
         New-Item -ItemType Directory -Path (Split-Path $file.Target -Parent) -Force | Out-Null
         Publish-Status 'install' (100 * $done / [Math]::Max(1, $total)) $file.Target
         Copy-Item -LiteralPath $file.Source -Destination $file.Target -Force

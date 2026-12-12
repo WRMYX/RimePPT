@@ -75,18 +75,20 @@ jobs:
           $global:LASTEXITCODE = 0
       - name: Run ink tests / 运行笔迹测试
         run: dotnet run --project tests/RimePPT.Ink.Tests -c Release
-      - name: Build portable archive / 生成便携版
+      - name: Run portable update tests / 验证便携版升级与回滚
+        run: ./tests/RimePPT.Update.Tests/Test-PortableUpdate.ps1
+      - name: Build slim portable archive / 生成精简便携版
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.value }}
         run: ./tools/Build-Portable.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/Portable
-      - name: Build signed MSIX and public certificate / 生成签名 MSIX 与证书
+      - name: Build slim signed MSIX and public certificate / 生成精简签名 MSIX 与证书
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.value }}
-        run: ./tools/Build-MSIX.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/MSIX
-      - name: Build Store package / 生成 Store 提交包
+        run: ./tools/Build-MSIX.ps1 -SlimSdk -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/MSIX
+      - name: Build slim Store package / 生成精简 Store 提交包
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.value }}
-        run: ./tools/Build-MSIX.ps1 -Store -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/Store
+        run: ./tools/Build-MSIX.ps1 -Store -SlimSdk -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/Store
       - name: Prepare release archives / 整理发布压缩包
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.value }}

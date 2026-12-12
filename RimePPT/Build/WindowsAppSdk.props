@@ -1,0 +1,13 @@
+<Project>
+  <ItemGroup Condition="'$(UseSlimSdk)' != 'true'">
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.5.1" />
+  </ItemGroup>
+  <!-- Match the full SDK component versions without AI, ML or the AI-dependent Search component. -->
+  <ItemGroup Condition="'$(UseSlimSdk)' == 'true'">
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.1.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.5.1" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.0.5" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
+  </ItemGroup>
+</Project>
