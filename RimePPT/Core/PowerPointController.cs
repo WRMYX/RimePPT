@@ -207,17 +207,35 @@ namespace RimePPT.Core
         {
             dynamic show = GetCurrentShow();
             if (slideIndex < 1 || slideIndex > (int)show.Presentation.Slides.Count) throw new ArgumentOutOfRangeException(nameof(slideIndex));
-            // A named custom show can exclude slides from the full presentation.
-            string name = (string)show.View.SlideShowName;
-            if (!string.IsNullOrEmpty(name))
+            dynamic view = show.View;
+            // WPS can register a presentation under the Microsoft PowerPoint name in the ROT.
+            if (this is WpsPresentationController || IsWpsApplication(_ppt!))
             {
+                view.GotoSlide(slideIndex);
+                return;
+            }
+            // PowerPoint only exposes SlideShowName while a named show is running.
+            if ((int)view.IsNamedShow != 0)
+            {
+                string name = (string)view.SlideShowName;
                 Array ids = (Array)show.Presentation.SlideShowSettings.NamedSlideShows.Item(name).SlideIDs;
                 int targetId = (int)show.Presentation.Slides(slideIndex).SlideID;
                 bool included = false; foreach (var id in ids) if (Convert.ToInt32(id) == targetId) included = true;
                 if (!included) throw new InvalidOperationException("该页不在当前自定义放映范围内。" );
             }
-            show.View.GotoSlide(slideIndex, -1);
+            view.GotoSlide(slideIndex, -1);
         });
+
+        private static bool IsWpsApplication(object application)
+        {
+            try
+            {
+                string? directory = ((dynamic)application).Path;
+                return !string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory, "wpp.exe"));
+            }
+            catch (COMException) { return false; }
+        }
+
         public Task<string> ExportSlideThumbnailAsync(int slideIndex, string destinationPath, int pixelWidth, CancellationToken cancellationToken)
             => RunForShow(() =>
             {
@@ -437,8 +455,12 @@ namespace RimePPT.Core
                     }
                     dynamic show = selectedShow!;
                     dynamic view = show.View;
-                    int slide = (int)view.Slide.SlideIndex;
                     int count = (int)show.Presentation.Slides.Count;
+                    // ppSlideShowDone is the end screen. Its view still accepts Previous
+                    // and Exit, but Slide can be null or throw a COM error.
+                    int slide = _windowWatcher is not null && (int)view.State == 5
+                        ? (_currentSlide > 0 ? _currentSlide : count)
+                        : (int)view.Slide.SlideIndex;
 
                     // HWND/路径在放映窗口处于后台时可能抛异常，均属非关键信息
                     IntPtr hwnd = TryGetShowHandle((object)show);

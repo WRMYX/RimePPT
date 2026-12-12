@@ -60,6 +60,7 @@ public sealed partial class ToolbarButton : UserControl
         if (_button is not null) return;
         var content = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
         _icon.HorizontalAlignment = HorizontalAlignment.Center;
+        if (!App.HasToolbarIconFont) _icon.Visibility = Visibility.Collapsed;
         if (Command == ToolbarCommand.Annotate)
         {
             // 色条与笔尖共用图标区域，不增加工具按钮的高度。
@@ -139,7 +140,7 @@ public sealed partial class ToolbarButton : UserControl
         if (width > 0) _button.Width = width;
         if (height > 0) _button.Height = height;
     }
-    public void SetShowText(bool show) => _label.Visibility = show || Command == ToolbarCommand.Pages ? Visibility.Visible : Visibility.Collapsed;
+    public void SetShowText(bool show) => _label.Visibility = show || !App.HasToolbarIconFont || Command == ToolbarCommand.Pages ? Visibility.Visible : Visibility.Collapsed;
     public void UpdatePenColor()
     {
         if (Command != ToolbarCommand.Annotate) return;

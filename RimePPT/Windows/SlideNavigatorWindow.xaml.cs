@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -149,6 +150,12 @@ public sealed partial class SlideNavigatorWindow : UserControl
     private async void OnItemClick(object sender, ItemClickEventArgs e)
     {
         try { _actionError = null; Pages.IsEnabled = false; await _controller.GoToSlideAsync(((PageItem)e.ClickedItem).Index); Close(); }
+        catch (COMException ex)
+        {
+            CrashReporter.Log($"slide navigation ({_controller.GetType().Name}): {ex}");
+            _actionError = "暂时无法跳转到该页，请稍后重试。";
+            if (!_disposed) { Status.Text = _actionError; Pages.IsEnabled = true; }
+        }
         catch (Exception ex) { _actionError = ex.Message; if (!_disposed) { Status.Text = ex.Message; Pages.IsEnabled = true; } }
     }
 }

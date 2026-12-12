@@ -148,6 +148,25 @@ namespace RimePPT
             StartupDiagnostics.RecordIdentity();
         }
 
+        internal static bool HasToolbarIconFont { get; private set; } = true;
+        private bool _toolbarFontNoticeShown;
+
+        private static bool DetectToolbarIconFont()
+        {
+            try
+            {
+                using var installed = new System.Drawing.Text.InstalledFontCollection();
+                var families = installed.Families;
+                try { return families.Any(f => f.Name.Equals("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase)); }
+                finally { foreach (var family in families) family.Dispose(); }
+            }
+            catch (Exception ex)
+            {
+                CrashReporter.Log($"toolbar font detection failed: {ex.Message}");
+                return true;
+            }
+        }
+
         protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
         {
             // 全局异常兜底最先就位：任何线程的未处理异常都要落日志并可见，
@@ -169,6 +188,7 @@ namespace RimePPT
             if (OnboardingState.ShouldShow()) OnboardingState.TryArmFreshUser();
             StartupDiagnostics.Mark("settings.load.begin");
             AppSettings.Load();
+            HasToolbarIconFont = DetectToolbarIconFont();
             StartupDiagnostics.Mark("settings.load.end");
             if (AppSettings.IsFreshInstallation)
             {
@@ -338,27 +358,41 @@ namespace RimePPT
 
                 // 批注层最后创建（创建顺序影响置顶带内的输入路由稳定性）；
                 // 书写时批注层会盖住工具条，笔画结束（松开）后 App 会把工具条重提上来
-                _annotation = _preparedAnnotation ?? new AnnotationWindow(SessionInk);
+                var annotation = _preparedAnnotation ?? new AnnotationWindow(SessionInk);
                 _preparedAnnotation = null;
                 DiscardPreparedToolbars();
-                _annotation.InkChanged += (_, _) => { _inkDirty = true; SyncPresentationControls(); };
-                _annotation.CompanionsRaise = RaiseCompanions;
-                _annotation.InputFinished = () => RestorePresentationFocus("批注输入结束");
-                _annotation.RenderingFailed += async (_, message) =>
+                for (int attempt = 0; ; attempt++)
                 {
+                    _annotation = annotation;
+                    annotation.InkChanged += (_, _) => { _inkDirty = true; SyncPresentationControls(); };
+                    annotation.CompanionsRaise = RaiseCompanions;
+                    annotation.InputFinished = () => RestorePresentationFocus("批注输入结束");
+                    bool ready = await annotation.ShowOnAsync(area, sessionToken);
                     if (!CurrentSession()) return;
+                    if (ready) break;
+
+                    if (attempt == 1)
+                    {
+                        await ShowPromptAsync(area, "批注暂不可用",
+                            "透明绘制层自动重试后仍未能初始化。工具栏仍可用于翻页和退出。", "确定", "关闭");
+                        if (!CurrentSession()) return;
+                        break;
+                    }
+
+                    CrashReporter.Log("annotation startup: retrying after initialization failure");
+                    CloseAnnotation();
+                    await Task.Delay(TimeSpan.FromSeconds(3), sessionToken);
+                    if (!CurrentSession()) return;
+                    annotation = new AnnotationWindow(SessionInk);
+                }
+
+                annotation.RenderingFailed += async (_, message) =>
+                {
+                    if (!CurrentSession() || !ReferenceEquals(_annotation, annotation)) return;
                     _annotating = false; _erasing = false; SyncAnnotationChecks();
                     try { await ShowPromptAsync(area, "批注暂不可用", message, "确定", "关闭"); }
                     catch (Exception ex) { CrashReporter.Report(ex, "annotation-failure-prompt"); }
                 };
-                var annotation = _annotation;
-                bool ready = await annotation.ShowOnAsync(area, sessionToken);
-                if (!CurrentSession()) return;
-                if (!ready)
-                {
-                    await ShowPromptAsync(area, "批注暂不可用", "透明绘制层初始化失败。工具栏仍可用于翻页，请重新开始放映后重试。", "确定", "关闭");
-                    if (!CurrentSession()) return;
-                }
                 _annotation.SetActiveSlide(_presenting.CurrentSlide);
                 SyncPresentationControls();
                 _backend = new InkBackendCoordinator(_presenting, _annotation, sessionToken);
@@ -371,6 +405,17 @@ namespace RimePPT
                 if (!CurrentSession()) return;
                 if (!await entranceTask || !CurrentSession()) return;
                 CrashReporter.Log("show-started: toolbar entrance completed");
+                if (!HasToolbarIconFont && !_toolbarFontNoticeShown && entering.Count > 0 && !WhiteboardWindow.IsOpen)
+                {
+                    _toolbarFontNoticeShown = true;
+                    var result = await ShowPromptAsync(area, "缺少工具栏图标字体",
+                        "系统未安装 Segoe Fluent Icons，工具栏将显示文字。安装微软提供的字体后，重启 RimePPT 生效。",
+                        "前往微软下载", "稍后");
+                    if (!CurrentSession()) return;
+                    if (result == PromptResult.Primary)
+                        await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://learn.microsoft.com/en-us/windows/apps/design/downloads/#fonts"));
+                    if (!CurrentSession()) return;
+                }
                 if (WhiteboardWindow.IsOpen) SetWhiteboardMode(true);
                 else _ = _onboarding.StartAsync(ActiveToolbars.ToArray());
         }
