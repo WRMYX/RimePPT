@@ -1,0 +1,79 @@
+name: 兼容性问题
+description: 反馈 Office、WPS、系统或设备兼容问题
+title: "[兼容性问题] "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        反馈和附件会公开。请遮挡姓名、课件和学校信息，勿上传原始日志或密钥。
+        也可在 RimePPT 设置 → 意见反馈中提交。
+  - type: input
+    attributes:
+      label: RimePPT 版本
+      placeholder: 例如 1.3.0
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: 安装渠道
+      options: ["Microsoft Store","带证书 MSIX","便携版","其他或不确定"]
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Windows 版本
+      options: ["Windows 10","Windows 11","其他或不确定"]
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: 放映软件
+      options: ["PowerPoint","WPS","模拟放映","独立画板","其他或不确定"]
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: 笔迹模式
+      options: ["自研","COM 原生","其他或不确定"]
+    validations:
+      required: false
+  - type: input
+    attributes:
+      label: Office 或 WPS 版本
+  - type: textarea
+    attributes:
+      label: 问题描述
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Windows 内部版本号、架构、输入设备、分辨率与缩放比例
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: 截图或视频
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: 脱敏诊断日志
+    validations:
+      required: false
+  - type: checkboxes
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已检索现有问题并检查附件不含隐私信息
+          required: true

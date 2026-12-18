@@ -1,0 +1,46 @@
+name: 功能建议
+description: 分享你的使用场景和改进建议
+title: "[功能建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        反馈和附件会公开。请遮挡姓名、课件和学校信息，勿上传原始日志或密钥。
+        也可在 RimePPT 设置 → 意见反馈中提交。
+  - type: textarea
+    attributes:
+      label: 使用场景
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 当前遇到的不便
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 希望增加的功能
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 期望的交互方式
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 截图或视频
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: 脱敏诊断日志
+    validations:
+      required: false
+  - type: checkboxes
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已检索现有问题并检查附件不含隐私信息
+          required: true
