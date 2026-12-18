@@ -55,8 +55,10 @@ public partial class App
                         toolbar.BeginEntrance();
                         shown.Add(toolbar);
                     }
+                    RaiseCompanions();
                     await Task.WhenAll(shown.Select(t => t.WaitForEntranceAsync())).WaitAsync(token);
                 }
+                RaiseCompanions();
                 return true;
             }
             catch (OperationCanceledException) { return false; }

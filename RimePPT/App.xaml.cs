@@ -289,6 +289,7 @@ namespace RimePPT
             // TryEnqueue 回调是 async void 语义：体内异常会直接杀死进程，
             // 必须整体兜住（"莫名退出"的最大嫌疑入口）
             long? controllerSession = (sender as PowerPointController)?.SessionVersion;
+            long detected = System.Diagnostics.Stopwatch.GetTimestamp();
             CrashReporter.Log("show-started: event received");
             _dispatcher?.TryEnqueue(async () =>
             {
@@ -297,7 +298,7 @@ namespace RimePPT
                     if (sender is not IPresentationController controller || !controller.IsPresenting) return;
                     if (sender is PowerPointController ppt && ppt.SessionVersion != controllerSession) return;
                     PresentationDiagnostics.Record("UI 调度", "开始处理放映");
-                    await OnShowStartedCore(sender!);
+                    await OnShowStartedCore(sender!, detected, controllerSession);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
@@ -307,14 +308,19 @@ namespace RimePPT
             });
         }
 
-        private async Task OnShowStartedCore(object sender)
+        private long? _powerPointShowVersion;
+        private async Task OnShowStartedCore(object sender, long detected, long? controllerSession)
         {
-            if (_presenting is { IsPresenting: true } && (!ReferenceEquals(sender, _presenting) || ActiveToolbars.Count > 0)) return;
+            // A new show may replace an old one while the UI thread is constructing XAML.
+            if (_presenting is { IsPresenting: true } &&
+                (!ReferenceEquals(sender, _presenting) || ActiveToolbars.Count > 0 && _powerPointShowVersion == controllerSession)) return;
+            _powerPointShowVersion = controllerSession;
             _showCancellation?.Cancel();
             _showCancellation?.Dispose();
             var sessionCancellation = _showCancellation = new System.Threading.CancellationTokenSource();
             var sessionToken = sessionCancellation.Token;
-            bool CurrentSession() => !sessionToken.IsCancellationRequested && ReferenceEquals(_presenting, sender);
+            bool CurrentSession() => !sessionToken.IsCancellationRequested && ReferenceEquals(_presenting, sender)
+                && (sender is not PowerPointController source || source.IsPresenting && source.SessionVersion == controllerSession);
             CloseAllToolbars();
             ClosePrompt();
             CloseAnnotation();
@@ -338,50 +344,83 @@ namespace RimePPT
                     : DisplayArea.Primary;
                 _showArea = area;
 
-                var visibleLayouts = layouts.Where(x => AppSettings.Instance.GetToolbarCommands(x).Count > 0 || AppSettings.Instance.QuickLaunchEntries.Any(e => e.PinnedLayout == x)).ToArray();
+                var visibleLayouts = layouts.Where(x => AppSettings.Instance.GetToolbarCommands(x).Count > 0 || AppSettings.Instance.QuickLaunchEntries.Any(e => e.IsPinned(x))).ToArray();
                 if (!CurrentSession()) return;
 
+                if (_preparedSignature != ToolbarSettingsSignature()) DiscardPreparedToolbars();
                 var entering = new List<ToolbarWindow>();
                 foreach (var layout in visibleLayouts)
                 {
+                    if (!CurrentSession()) return;
                     var toolbar = TakePreparedToolbar(layout);
-                    toolbar.FirstFrameVisible += (_, _) => PresentationDiagnostics.Record("工具栏首帧", layout.ToString());
-                    toolbar.UpdatePresentation(_presenting.CurrentSlide, _presenting.SlideCount, false, false);
+                    toolbar.FirstFrameVisible += (_, _) => PresentationDiagnostics.Record("工具栏首帧", $"{layout} elapsed={System.Diagnostics.Stopwatch.GetElapsedTime(detected).TotalMilliseconds:F1}ms");
                     ActiveToolbars.Add(toolbar);
                     entering.Add(toolbar);
                 }
-                var entranceTask = ShowToolbarsInOrderAsync(entering, area);
-                CrashReporter.Log("show-started: toolbar entrance started");
-                // Yield one render pass; Office and ink initialization never gate toolbar visibility.
-                await Task.Yield();
                 if (!CurrentSession()) return;
-
-                // 批注层最后创建（创建顺序影响置顶带内的输入路由稳定性）；
-                // 书写时批注层会盖住工具条，笔画结束（松开）后 App 会把工具条重提上来
+                PresentationDiagnostics.Record("工具栏构建完成", $"{entering.Count} elapsed={System.Diagnostics.Stopwatch.GetElapsedTime(detected).TotalMilliseconds:F1}ms");
+                var desiredBackend = AppSettings.Instance.InkBackend;
+                bool native = sender is PowerPointController && desiredBackend == InkBackend.Native;
+                Task<bool>? entranceTask = null;
+                if (native)
+                    foreach (var toolbar in entering)
+                        toolbar.UpdatePresentation(_presenting.CurrentSlide, _presenting.SlideCount, false, false);
+                bool unavailable = false;
                 var annotation = _preparedAnnotation ?? new AnnotationWindow(SessionInk);
                 _preparedAnnotation = null;
                 DiscardPreparedToolbars();
                 for (int attempt = 0; ; attempt++)
                 {
                     _annotation = annotation;
-                    annotation.InkChanged += (_, _) => { _inkDirty = true; SyncPresentationControls(); };
+                    if (native)
+                    {
+                        _backend = new InkBackendCoordinator(_presenting, annotation, sessionToken);
+                        try { await _backend.SwitchBackendAsync(desiredBackend); }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            CrashReporter.Report(ex, "native-pointer-start");
+                            native = false;
+                        }
+                        if (!CurrentSession()) return;
+                        if (native) entranceTask ??= ShowToolbarsInOrderAsync(entering, area);
+                    }
+                    // Release pointer capture and submit the stroke before laying out companion windows.
+                    bool refreshQueued = false;
+                    annotation.InkChanged += (source, _) =>
+                    {
+                        if (!CurrentSession() || !ReferenceEquals(source, _annotation)) return;
+                        _inkDirty = true;
+                        if (refreshQueued) return;
+                        refreshQueued = annotation.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                        {
+                            refreshQueued = false;
+                            if (CurrentSession() && ReferenceEquals(source, _annotation) && !WhiteboardWindow.IsOpen)
+                                SyncPresentationControls();
+                        });
+                    };
                     annotation.CompanionsRaise = RaiseCompanions;
                     annotation.InputFinished = () => RestorePresentationFocus("批注输入结束");
-                    bool ready = await annotation.ShowOnAsync(area, sessionToken);
+                    WindowPlumbing.KeepBelowAnchor(annotation, () => WindowPlumbing.GetLowestVisibleTopmost(ActiveToolbars));
+                    bool ready;
+                    try { ready = await annotation.ShowOnAsync(area, sessionToken); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        CrashReporter.Report(ex, "annotation-start");
+                        ready = false;
+                    }
                     if (!CurrentSession()) return;
                     if (ready) break;
 
                     if (attempt == 1)
                     {
-                        await ShowPromptAsync(area, "批注暂不可用",
-                            "透明绘制层自动重试后仍未能初始化。工具栏仍可用于翻页和退出。", "确定", "关闭");
-                        if (!CurrentSession()) return;
+                        unavailable = true;
+                        annotation.AppWindow.Hide();
                         break;
                     }
 
                     CrashReporter.Log("annotation startup: retrying after initialization failure");
                     CloseAnnotation();
-                    await Task.Delay(TimeSpan.FromSeconds(3), sessionToken);
+                    await InkFrameSignal.WaitForRetryAsync(sessionToken);
                     if (!CurrentSession()) return;
                     annotation = new AnnotationWindow(SessionInk);
                 }
@@ -393,12 +432,26 @@ namespace RimePPT
                     try { await ShowPromptAsync(area, "批注暂不可用", message, "确定", "关闭"); }
                     catch (Exception ex) { CrashReporter.Report(ex, "annotation-failure-prompt"); }
                 };
-                _annotation.SetActiveSlide(_presenting.CurrentSlide);
-                SyncPresentationControls();
-                _backend = new InkBackendCoordinator(_presenting, _annotation, sessionToken);
-                await _backend.SwitchBackendAsync(AppSettings.Instance.InkBackend);
+                annotation.SetActiveSlide(_presenting.CurrentSlide);
+                foreach (var toolbar in entering)
+                    toolbar.UpdatePresentation(_presenting.CurrentSlide, _presenting.SlideCount, false, false);
+                // A fresh Rime coordinator needs no Office pointer round trip.
+                if (!native) _backend = new InkBackendCoordinator(_presenting, _annotation, sessionToken);
+                SyncAnnotationChecks();
                 if (!CurrentSession()) return;
-                CrashReporter.Log("show-started: toolbar and annotation initialized");
+                if (!native && (unavailable || !annotation.IsReady))
+                {
+                    foreach (var toolbar in entering) toolbar.SetInkAvailable(false);
+                    entranceTask = ShowToolbarsInOrderAsync(entering, area);
+                    await ShowPromptAsync(area, "批注暂不可用",
+                        "透明绘制层自动重试后仍未能初始化。工具栏仍可用于翻页和退出。", "确定", "关闭");
+                    if (!CurrentSession()) return;
+                }
+                else
+                {
+                    PresentationDiagnostics.Record("笔迹后端就绪", $"{_backend!.EffectiveBackend} elapsed={System.Diagnostics.Stopwatch.GetElapsedTime(detected).TotalMilliseconds:F1}ms");
+                    entranceTask ??= ShowToolbarsInOrderAsync(entering, area);
+                }
 
                 // 墨迹持久化：放映开始时询问是否加载之前保存的墨迹
                 await LoadSessionInkWhenAvailableAsync();
@@ -431,6 +484,7 @@ namespace RimePPT
                     _spotlight?.Close(); _spotlight = null;
                     _annotation?.SetActiveSlide(slide);
                     if (!WhiteboardWindow.IsOpen) SyncPresentationControls();
+                    RaiseCompanions();
                     _navigator?.RefreshPresentation();
                     await LoadSessionInkWhenAvailableAsync();
                 }
@@ -480,7 +534,7 @@ namespace RimePPT
             _backend = null;
             _navigator?.Close(); _navigator = null; _spotlight?.Close(); _spotlight = null;
 
-            CloseAllToolbars();
+            var retirement = RecyclePresentationToolbarsAsync();
             CloseAnnotation();
             ClosePenChevron();
             CloseToolsMenu();
@@ -507,6 +561,7 @@ namespace RimePPT
                 }
             }
 
+            await retirement;
             if (!ReferenceEquals(endedSession, _showCancellation)) return;
             SessionInk.Clear();
             _annotating = false;
@@ -560,6 +615,8 @@ namespace RimePPT
                     case ToolbarCommand.QuickLaunch: OpenQuickLaunch((ToolbarWindow)sender!); break;
                     case ToolbarCommand.Prev:
                         await controller.PreviousAsync();
+                        RestorePresentationFocus("翻页");
+                        RaiseCompanions();
                         break;
                     case ToolbarCommand.Next:
                         if (_navigating) break;
@@ -572,6 +629,8 @@ namespace RimePPT
                             if (ReferenceEquals(controller, _presenting) && controller.CurrentSlide == originalSlide) await controller.NextAsync();
                         }
                         finally { _navigating = false; }
+                        RestorePresentationFocus("翻页");
+                        RaiseCompanions();
                         break;
                     case ToolbarCommand.ExitShow:
                     {
@@ -602,6 +661,7 @@ namespace RimePPT
                     }
                     case ToolbarCommand.SelectPointer:
                         if (_annotating) await ToggleToolAsync(_erasing ? AnnotationTool.Eraser : AnnotationTool.Pen);
+                        else SyncAnnotationChecks();
                         break;
                     case ToolbarCommand.Annotate:
                         await ToggleToolAsync(AnnotationTool.Pen);
@@ -618,10 +678,14 @@ namespace RimePPT
                     case ToolbarCommand.Undo:
                         if (EffectiveInkBackend == InkBackend.Rime) _annotation?.Undo();
                         SyncPresentationControls();
+                        RestorePresentationFocus("撤销");
+                        RaiseCompanions();
                         break;
                     case ToolbarCommand.Redo:
                         if (EffectiveInkBackend == InkBackend.Rime) _annotation?.Redo();
                         SyncPresentationControls();
+                        RestorePresentationFocus("重做");
+                        RaiseCompanions();
                         break;
                 }
             }
@@ -700,6 +764,7 @@ namespace RimePPT
 
         private async Task ToggleToolAsync(AnnotationTool tool)
         {
+            long clicked = System.Diagnostics.Stopwatch.GetTimestamp();
             if (_backend is null) { SyncAnnotationChecks(); return; }
             var backend = _backend;
             var cancellation = _showCancellation;
@@ -708,17 +773,21 @@ namespace RimePPT
                 && cancellation?.IsCancellationRequested != true && !WhiteboardWindow.IsOpen;
             bool selected = _annotating && _erasing == (tool == AnnotationTool.Eraser);
             AnnotationTool? requested = selected ? null : tool;
-            if (_presenting is { } activeShow) PresentationDiagnostics.RecordFocus("切换工具前", activeShow.ShowWindowHandle);
+            if (backend.EffectiveBackend == InkBackend.Native && _presenting is { } activeShow) PresentationDiagnostics.RecordFocus("切换工具前", activeShow.ShowWindowHandle);
             _picker?.Dismiss(); _picker = null;
             _annotating = !selected; _erasing = !selected && tool == AnnotationTool.Eraser;
-            SyncAnnotationChecks(); RaiseCompanions();
             try
             {
-                // Return to the UI dispatcher before doing backend work, so feedback is not gated by COM.
-                await Task.Yield();
+                if (backend.EffectiveBackend == InkBackend.Native)
+                {
+                    SyncAnnotationChecks();
+                    RaiseCompanions();
+                    await Task.Yield();
+                }
                 if (!CurrentSession()) return;
                 await backend.SetToolAsync(requested, CurrentSession);
                 if (!CurrentSession()) return;
+                if (requested.HasValue) PresentationDiagnostics.Record("批注工具就绪", $"{requested} elapsed={System.Diagnostics.Stopwatch.GetElapsedTime(clicked).TotalMilliseconds:F1}ms");
                 RestorePresentationFocus("切换工具完成");
             }
             catch (Exception ex)
@@ -748,6 +817,7 @@ namespace RimePPT
                 toolbar.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
                 {
                     if (ReferenceEquals(focusSession, _presenting)) RestorePresentationFocus("工具设置关闭");
+                    RaiseCompanions();
                 });
             };
             picker.ShowAt(anchor, toolbar.Layout);
@@ -760,6 +830,11 @@ namespace RimePPT
             if (_spotlight is not null) { WindowPlumbing.RaiseToTopmost(_spotlight); return; }
             foreach (var toolbar in ActiveToolbars) { WindowPlumbing.RaiseToTopmost(toolbar); toolbar.RaiseArrow(); }
             if (_timer is not null) WindowPlumbing.RaiseToTopmost(_timer);
+            if (_annotation is not null)
+            {
+                var lowest = WindowPlumbing.GetLowestVisibleTopmost(ActiveToolbars);
+                if (lowest != IntPtr.Zero) WindowPlumbing.PlaceBelow(_annotation, lowest);
+            }
         }
 
         private void SyncPresentationControls()
@@ -947,7 +1022,7 @@ namespace RimePPT
         {
             var doc = await InkStore.TryLoadAsync(pptxPath);
             cancellationToken.ThrowIfCancellationRequested();
-            if (doc is null || !doc.Slides.Values.Any(strokes => strokes.Count > 0))
+            if (_inkDirty || _annotation?.HasStartedInput == true || doc is null || !doc.Slides.Values.Any(strokes => strokes.Count > 0))
             {
                 return;
             }
@@ -964,6 +1039,7 @@ namespace RimePPT
             switch (result)
             {
                 case PromptResult.Primary:
+                    if (_inkDirty || _annotation?.HasStartedInput == true) return;
                     foreach (var pair in doc.Slides)
                     {
                         SessionInk[pair.Key] = pair.Value;
@@ -1114,7 +1190,7 @@ namespace RimePPT
             }
 
             var settings = AppSettings.Instance;
-            var target = settings.GetEnabledToolbarLayouts().Where(x => settings.GetToolbarCommands(x).Count > 0 || settings.QuickLaunchEntries.Any(e => e.PinnedLayout == x)).ToArray();
+            var target = settings.GetEnabledToolbarLayouts().Where(x => settings.GetToolbarCommands(x).Count > 0 || settings.QuickLaunchEntries.Any(e => e.IsPinned(x))).ToArray();
             var replaced = ActiveToolbars.Where(t => !target.Contains(t.Layout) ||
                 !t.OrderedCommands.SequenceEqual(settings.GetToolbarCommands(t.Layout)) ||
                 t.ExtraConfiguration != ToolbarWindow.ExtrasSignature(t.Layout)).ToArray();

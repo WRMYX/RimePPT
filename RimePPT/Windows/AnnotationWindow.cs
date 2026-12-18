@@ -50,12 +50,21 @@ public sealed class AnnotationWindow : Window
     private AnnotationTool _tool;
     private bool _enabled, _closed, _isDark, _renderingFailed, _recoveringDevice;
     private readonly TransparentBackdrop _backdrop = new();
-    private TaskCompletionSource<bool> _firstTransparentFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private bool _showRequested;
+    private readonly InkFrameSignal _frame = new();
+    private bool _activeSession, _showRequested, _warming, _firstInput, _firstInkFrame;
+    private long _started;
+    internal bool HasStartedInput => _firstInput;
+
+    internal void Prewarm()
+    {
+        _warming = true;
+        ShowOn(DisplayArea.Primary);
+    }
+
     private int _showVersion;
     private CancellationTokenRegistration _sessionRegistration;
     private AnnotationSurfaceState _surfaceState = AnnotationSurfaceState.Created;
-    public bool IsReady => !_closed && !_renderingFailed && !_recoveringDevice && _backdrop.IsReady && _firstTransparentFrame.Task.IsCompletedSuccessfully && _firstTransparentFrame.Task.Result;
+    public bool IsReady => !_closed && !_renderingFailed && !_recoveringDevice && _backdrop.IsReady && _frame.Ready && _renderer is not null && Viewport.IsValid;
     private void SetSurfaceState(AnnotationSurfaceState state)
     {
         _surfaceState = state;
@@ -123,24 +132,28 @@ public sealed class AnnotationWindow : Window
 
     public void ShowOn(DisplayArea area)
     {
-        _showRequested = true;
+        _started = Stopwatch.GetTimestamp();
+        _showRequested = !_warming;
         _recoveringDevice = true;
-        _firstTransparentFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeSession = false;
+        _frame.Restart();
         WindowPlumbing.ApplyNoActivate(this); WindowPlumbing.EnableTransparency(this);
         WindowPlumbing.RemoveWindowBorder(this); WindowPlumbing.RemoveResizableFrame(this);
         var bounds = area.OuterBounds;
         AppWindow.Resize(new SizeInt32(bounds.Width, bounds.Height));
         AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
         WindowPlumbing.SetOpacity(this, 0);
-        AppWindow.Show(false);
-        // 显示/恢复窗口不能覆盖当前笔状态，否则 UI 已选中画笔却穿透到 PPT。
         WindowPlumbing.SetClickThrough(this, true, preserveLayered: true);
+        AppWindow.Show(false);
+
         Invalidate();
     }
 
     public async Task<bool> ShowOnAsync(DisplayArea area, CancellationToken cancellationToken)
     {
         ++_showVersion;
+        _warming = false;
+        if (_closed || _renderingFailed) return false;
         ShowOn(area);
         int version = _showVersion;
         _sessionRegistration.Dispose();
@@ -152,20 +165,32 @@ public sealed class AnnotationWindow : Window
             AppWindow.Hide();
         }));
         bool ready;
+        string stage = "背景连接";
         try
         {
-            ready = await _backdrop.Ready.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            ready = await _backdrop.Ready.WaitAsync(TimeSpan.FromSeconds(1.5), cancellationToken);
             if (ready)
             {
                 SetSurfaceState(AnnotationSurfaceState.BackdropAttached);
+                stage = "透明首帧";
                 Invalidate();
-                ready = await _firstTransparentFrame.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+                do
+                {
+                    var frame = _frame.Pending;
+                    var remaining = TimeSpan.FromSeconds(2) - Stopwatch.GetElapsedTime(_started);
+                    if (remaining <= TimeSpan.Zero) throw new TimeoutException();
+                    ready = await frame.WaitAsync(remaining, cancellationToken);
+                    if (frame == _frame.Pending) break;
+                } while (true);
             }
         }
-        catch (TimeoutException) { ready = false; }
+        catch (TimeoutException) { ready = false; stage += "超时"; }
+        ready &= _backdrop.IsReady && _renderer is not null && Viewport.IsValid && !_renderingFailed;
+        PresentationDiagnostics.Record("批注初始化", $"{stage} ready={ready} elapsed={Stopwatch.GetElapsedTime(_started).TotalMilliseconds:F1}ms");
         cancellationToken.ThrowIfCancellationRequested();
         if (_closed || version != _showVersion || !_showRequested) return false;
         if (!ready || _renderingFailed) { _showRequested = false; SetSurfaceState(AnnotationSurfaceState.Failed); AnnotationEnabled = false; AppWindow.Hide(); return false; }
+        _activeSession = true;
         _recoveringDevice = false;
         WindowPlumbing.SetOpacity(this, 255);
         WindowPlumbing.SetClickThrough(this, !_enabled, preserveLayered: true);
@@ -221,23 +246,39 @@ public sealed class AnnotationWindow : Window
         return new(new Vector2((float)point.Position.X, (float)point.Position.Y), point.Timestamp, Device(e));
     }
 
+    private bool _raisePending;
+    private long _firstPress, _firstRequest;
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
         if (!_enabled || _closed) return;
+        long pressStart = Stopwatch.GetTimestamp();
         e.Handled = true;
         if (_contacts.Find(e.Pointer.PointerId) is not null) return;
         var point = e.GetCurrentPoint(_root);
         if (!point.IsInContact || (Device(e) == InkDevice.Mouse && !point.Properties.IsLeftButtonPressed)) return;
         if (!Viewport.IsValid) return;
+        double scale = _root.XamlRoot?.RasterizationScale ?? 1;
+        if (WindowPlumbing.LogIfHitsVisibleToolbar(this, (int)Math.Round(point.Position.X * scale), (int)Math.Round(point.Position.Y * scale), App.ActiveToolbars))
+        {
+            CompanionsRaise?.Invoke();
+            return;
+        }
         StopAnimation();
         bool captured = _root.CapturePointer(e.Pointer);
         var diagnostics = new InkDiagnostics();
         diagnostics.Begin(e.Pointer.PointerId, Device(e), captured, _activeSlide, _tool == AnnotationTool.Pen ? InkTool.Pen : InkTool.Eraser);
         if (!captured) { diagnostics.End("capture-failed", 0); return; }
+        if (!_firstInput)
+        {
+            _firstPress = pressStart;
+            _firstInput = true;
+
+        }
         var settings = AppSettings.Instance;
         var tool = new InkToolSnapshot(_tool == AnnotationTool.Pen ? InkTool.Pen : InkTool.Eraser, _activeSlide,
             settings.GetPenArgb(), (float)settings.PenThickness);
-        if (!_contacts.Begin(e.Pointer.PointerId, GetSample(e), tool, Viewport))
+        var sample = new InkSample(new Vector2((float)point.Position.X, (float)point.Position.Y), point.Timestamp, Device(e));
+        if (!_contacts.Begin(e.Pointer.PointerId, sample, tool, Viewport))
         {
             _root.ReleasePointerCapture(e.Pointer); diagnostics.End("begin-failed", 0); return;
         }
@@ -246,15 +287,16 @@ public sealed class AnnotationWindow : Window
         _sizes[e.Pointer.PointerId] = ((float)settings.EraserWidthDip, (float)settings.EraserHeightDip);
         _drawingOptions[e.Pointer.PointerId] = new(settings.PenLineStyle, settings.PenShape);
         _lastMotion[e.Pointer.PointerId] = Stopwatch.GetTimestamp();
-        _holdPositions[e.Pointer.PointerId] = GetSample(e).Position;
+        _holdPositions[e.Pointer.PointerId] = sample.Position;
         if (tool.Tool == InkTool.Pen && settings.SmartShapesEnabled && settings.PenShape == InkShape.Freehand && settings.PenLineStyle == InkLineStyle.Solid) _shapeTimer.Start();
         if (tool.Tool == InkTool.Eraser)
         {
             _eraseBefore ??= _history.Snapshot(_activeSlide);
-            _eraserPosition = GetSample(e).Position;
+            _eraserPosition = sample.Position;
             _eraserPositions[e.Pointer.PointerId] = _eraserPosition.Value;
             Erase(e.Pointer.PointerId, _eraserPosition.Value, _eraserPosition.Value);
         }
+        if (_firstRequest == 0) _firstRequest = Stopwatch.GetTimestamp();
         Invalidate();
     }
 
@@ -343,7 +385,18 @@ public sealed class AnnotationWindow : Window
         _holdPositions.Remove(id);
         if (_contacts.Count == 0) _shapeTimer.Stop();
         if (_pointers.Remove(id, out var pointer)) _root.ReleasePointerCapture(pointer);
-        if (!_closed) { CompanionsRaise?.Invoke(); Invalidate(); if (_contacts.Count == 0 && reason == "released") InputFinished?.Invoke(); }
+        if (!_closed)
+        {
+            Invalidate();
+            if (_contacts.Count == 0 && reason == "released") InputFinished?.Invoke();
+            // Re-assert toolbar Z-order after WinUI finishes pointer release / focus processing.
+            if (_raisePending) return;
+            _raisePending = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _raisePending = false;
+                if (!_closed) CompanionsRaise?.Invoke();
+            });
+        }
     }
     private void Erase(uint id, Vector2 from, Vector2 to)
     {
@@ -367,8 +420,21 @@ public sealed class AnnotationWindow : Window
                 { _shapePreviews[contact.Key] = shape; Invalidate(); }
             }
     }
-    private IReadOnlyList<StrokeData> Previews() => _contacts.Contacts.Where(c => c.Value.Preview is not null)
-        .Select(c => InkDrawing.Apply(_shapePreviews.TryGetValue(c.Key, out var shape) ? shape : c.Value.Preview!, c.Value.Viewport, _drawingOptions[c.Key])).ToArray();
+    private readonly List<StrokeData> _livePreviews = new();
+    private IReadOnlyList<StrokeData> Previews()
+    {
+        _livePreviews.Clear();
+        foreach (var (id, contact) in _contacts.Contacts)
+        {
+            if (contact.Preview is not { } live) continue;
+            var source = _shapePreviews.TryGetValue(id, out var shape) ? shape : live;
+            var options = _drawingOptions[id];
+            // Only borrowed for this Draw call. Saved strokes still go through Apply.
+            _livePreviews.Add(options.Shape == InkShape.Freehand && options.Style == source.LineStyle &&
+                options.Style != InkLineStyle.Wave ? source : InkDrawing.Apply(source, contact.Viewport, options));
+        }
+        return _livePreviews;
+    }
 
     private IReadOnlyList<StrokeData> CurrentStrokes() => _slides.TryGetValue(_activeSlide, out var list) ? list : Array.Empty<StrokeData>();
     private void OnCreateResources(CanvasControl sender, CanvasCreateResourcesEventArgs args)
@@ -378,6 +444,11 @@ public sealed class AnnotationWindow : Window
         {
             _renderer?.Dispose(); _renderer = null;
             _renderer = new InkRenderer(sender.Device, CurrentStrokes, Previews) { IsDark = _isDark };
+            try { _renderer.WarmPen(); }
+            catch (Exception ex) when (!sender.Device.IsDeviceLost(ex.HResult))
+            {
+                CrashReporter.Log($"pen warmup skipped: {ex.Message}");
+            }
         }
         catch (Exception ex)
         {
@@ -385,7 +456,7 @@ public sealed class AnnotationWindow : Window
             {
                 FinishInput();
                 WindowPlumbing.SetOpacity(this, 0); WindowPlumbing.SetClickThrough(this, true, preserveLayered: true);
-                _firstTransparentFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _frame.DeviceReset();
                 _recoveringDevice = true;
                 PresentationDiagnostics.Record("Win2D 设备丢失", $"0x{ex.HResult:X8}，绘制层暂时隐藏");
                 throw; // Win2D recreates the device and raises CreateResources.
@@ -404,13 +475,31 @@ public sealed class AnnotationWindow : Window
             _renderer.EraserSize = new((float)AppSettings.Instance.EraserWidthDip, (float)AppSettings.Instance.EraserHeightDip);
             _renderer.EraserPositions = _eraserPositions.Values.ToArray();
             _renderer.Draw(args.DrawingSession, Viewport);
-            if (_firstTransparentFrame.TrySetResult(true)) SetSurfaceState(AnnotationSurfaceState.FirstTransparentFrameReady);
-            if (_recoveringDevice && _backdrop.IsReady && _showRequested)
+            if (_frame.Complete(true)) SetSurfaceState(AnnotationSurfaceState.FirstTransparentFrameReady);
+            if (_firstInput && !_firstInkFrame)
+            {
+                _firstInkFrame = true;
+                var drawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var timing = $"slide={_activeSlide} input={Stopwatch.GetElapsedTime(_firstPress, _firstRequest).TotalMilliseconds:F1}ms wait={Stopwatch.GetElapsedTime(_firstRequest, start).TotalMilliseconds:F1}ms draw={drawMs:F1}ms";
+                _ = System.Threading.Tasks.Task.Run(() => PresentationDiagnostics.Record("首笔绘制", timing));
+            }
+            if (_warming)
+            {
+                _recoveringDevice = false;
+                _warming = false;
+                int warmVersion = _showVersion;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed && warmVersion == _showVersion && !_showRequested) AppWindow.Hide();
+                });
+                PresentationDiagnostics.Record("批注预热", $"{Stopwatch.GetElapsedTime(_started).TotalMilliseconds:F1}ms");
+            }
+            if (_recoveringDevice && _backdrop.IsReady && _showRequested && _activeSession)
             {
                 int version = _showVersion;
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_closed || version != _showVersion || !_showRequested || !_backdrop.IsReady || _renderingFailed) return;
+                    if (_closed || version != _showVersion || !_showRequested || !_backdrop.IsReady || _renderingFailed || !_frame.Ready) return;
                     _recoveringDevice = false;
                     WindowPlumbing.SetOpacity(this, 255);
                     WindowPlumbing.SetClickThrough(this, !_enabled, preserveLayered: true);
@@ -424,7 +513,7 @@ public sealed class AnnotationWindow : Window
             {
                 FinishInput();
                 WindowPlumbing.SetOpacity(this, 0); WindowPlumbing.SetClickThrough(this, true, preserveLayered: true);
-                _firstTransparentFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _frame.DeviceReset();
                 _recoveringDevice = true;
                 PresentationDiagnostics.Record("Win2D 设备丢失", $"0x{ex.HResult:X8}，绘制层暂时隐藏");
                 throw; // Win2D recreates the device and raises CreateResources.
@@ -441,7 +530,7 @@ public sealed class AnnotationWindow : Window
         if (_closed) return;
         FinishInput(); StopAnimation();
         _recoveringDevice = true;
-        _firstTransparentFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _frame.DeviceReset();
         WindowPlumbing.SetOpacity(this, 0);
         WindowPlumbing.SetClickThrough(this, true, preserveLayered: true);
         SetSurfaceState(AnnotationSurfaceState.Created);
@@ -453,7 +542,7 @@ public sealed class AnnotationWindow : Window
         if (_renderingFailed) return;
         _renderingFailed = true;
         SetSurfaceState(AnnotationSurfaceState.Failed);
-        _firstTransparentFrame.TrySetResult(false);
+        _frame.Complete(false);
         StopAnimation(); AnnotationEnabled = false; AppWindow.Hide();
         CrashReporter.Report(exception, "annotation-rendering");
         RenderingFailed?.Invoke(this, "批注绘制初始化失败，已隐藏绘制层。笔迹数据仍保留，请重新开始放映后重试。");
@@ -473,7 +562,7 @@ public sealed class AnnotationWindow : Window
         _backdrop.Connected -= OnBackdropConnected;
         _sessionRegistration.Dispose(); _showRequested = false;
         _closed = true; FinishInput(); StopAnimation(); _animationTimer.Tick -= OnAnimationFrame; AppSettings.SettingsChanged -= OnSettingsChanged;
-        _firstTransparentFrame.TrySetResult(false);
+        _frame.Complete(false);
         _shapeTimer.Stop(); _shapeTimer.Tick -= OnShapeFrame; _shapePreviews.Clear(); _lastMotion.Clear(); _holdPositions.Clear();
         _root.PointerPressed -= OnPressed; _root.PointerMoved -= OnMoved; _root.PointerReleased -= OnReleased;
         _root.PointerCanceled -= OnCanceled; _root.PointerCaptureLost -= OnCaptureLost; _root.SizeChanged -= OnSizeChanged;

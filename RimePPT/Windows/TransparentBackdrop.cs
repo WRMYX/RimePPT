@@ -11,7 +11,31 @@ namespace RimePPT.Windows;
 /// <summary>Transparent composition with bounded UI-thread retries, never a blocking sleep.</summary>
 public sealed class TransparentBackdrop : SystemBackdrop
 {
-    private static global::Windows.UI.Composition.Compositor? _compositor;
+    // Windows.UI.Composition needs the system queue, distinct from WinUI's queue.
+    [ThreadStatic] private static global::Windows.UI.Composition.Compositor? _compositor;
+    [ThreadStatic] private static global::Windows.System.DispatcherQueueController? _controller;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct QueueOptions { public int Size, ThreadType, ApartmentType; }
+
+    [System.Runtime.InteropServices.DllImport("CoreMessaging.dll")]
+    private static extern int CreateDispatcherQueueController(QueueOptions options, out IntPtr controller);
+
+    private static void EnsureSystemQueue()
+    {
+        if (global::Windows.System.DispatcherQueue.GetForCurrentThread() is not null) return;
+        var options = new QueueOptions
+        {
+            Size = System.Runtime.InteropServices.Marshal.SizeOf<QueueOptions>(),
+            ThreadType = 2, // DQTYPE_THREAD_CURRENT
+            ApartmentType = 0 // DQTAT_COM_NONE: XAML owns the apartment
+        };
+        int hr = CreateDispatcherQueueController(options, out var pointer);
+        System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(hr);
+        try { _controller = MarshalInterface<global::Windows.System.DispatcherQueueController>.FromAbi(pointer); }
+        finally { if (pointer != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(pointer); }
+        Core.PresentationDiagnostics.Record("系统调度队列", $"已创建 thread={Environment.CurrentManagedThreadId}");
+    }
     private TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _version;
     private Window? _window;
@@ -82,12 +106,15 @@ public sealed class TransparentBackdrop : SystemBackdrop
         if (_ready.Task.IsCompleted) _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? failure = null;
         // Keep compositor creation and target updates on the owning XAML thread.
-        foreach (int delay in new[] { 0, 100, 200, 400, 800, 1000, 1000 })
+        foreach (int delay in new[] { 0, 50, 150, 300 })
         {
             if (delay > 0) await Task.Delay(delay);
             if (_closed || version != _version) return;
             try
             {
+                if (_window?.DispatcherQueue.HasThreadAccess != true)
+                    throw new InvalidOperationException("透明背景未在窗口线程连接。");
+                EnsureSystemQueue();
                 _compositor ??= new global::Windows.UI.Composition.Compositor();
                 _brush = _compositor.CreateColorBrush(default(global::Windows.UI.Color));
                 connectedTarget.SystemBackdrop = _brush;
@@ -102,6 +129,7 @@ public sealed class TransparentBackdrop : SystemBackdrop
             catch (Exception ex)
             {
                 failure = ex;
+                if (ex.HResult == unchecked((int)0x80000013)) _compositor = null; // RO_E_CLOSED
                 Core.CrashReporter.Log($"transparent backdrop retry: 0x{ex.HResult:X8} {ex.Message}");
             }
         }

@@ -104,6 +104,7 @@ namespace RimePPT.Windows
             StartupDiagnostics.Mark("settings.titlebar.end");
             SettingsSearch.ItemsSource = SearchItems.Select(x => x.Name).ToArray();
             StartupDiagnostics.Mark("settings.layout.begin");
+            InitializeLayoutKeys();
             WindowRoot.SizeChanged += (_, _) => AdaptLayout();
             Nav.Loaded += (_, _) => AdaptLayout();
             Nav.PaneOpened += (_, _) => AdaptLayout(); Nav.PaneClosed += (_, _) => AdaptLayout();
@@ -228,6 +229,7 @@ namespace RimePPT.Windows
                 _suppress = true;
                 try
                 {
+                    if (_toolbarPreview.IsLoaded) RenderToolbarPreview();
                     int backend = (int)AppSettings.Instance.InkBackend;
                     if (BackendCombo.SelectedIndex != backend) BackendCombo.SelectedIndex = backend;
                     LoadInkAnimationValues();
@@ -259,6 +261,7 @@ namespace RimePPT.Windows
                 { content.MaxWidth = 1248; content.Width = contentWidth; content.HorizontalAlignment = HorizontalAlignment.Center; }
             }
             AppTitleBar.Padding = new Thickness(16, 0, Math.Max(144, AppWindow.TitleBar.RightInset / scale), 0);
+            UpdatePickerBounds();
             void Walk(DependencyObject node)
             {
                 if (node is Grid grid && grid.ColumnDefinitions.Count == 2 && grid.Children.Count > 1 && grid.Children[0] is StackPanel)
@@ -306,11 +309,7 @@ namespace RimePPT.Windows
         private void LoadToolbarToggles()
         {
             var settings = AppSettings.Instance;
-            ZoneLeftRail.IsChecked = settings.ShowLeftRail;
-            ZoneRightRail.IsChecked = settings.ShowRightRail;
-            ZoneBottomLeft.IsChecked = settings.ShowBottomLeft;
-            ZoneBottomCenter.IsChecked = settings.ShowBottomCenter;
-            ZoneBottomRight.IsChecked = settings.ShowBottomRight;
+            RenderToolbarPreview();
             UpdateLayoutWarning();
         }
 
@@ -324,6 +323,8 @@ namespace RimePPT.Windows
             }
 
             if (args.SelectedItemContainer.Tag is not string tag) return;
+            CloseEnlarged();
+            ClosePicker();
             if (tag is "classwidgets" or "office") ThirdPartyConnectionsNav.IsExpanded = true;
             PageTitle.Text = tag switch { "ink" => "笔迹", "toolbar" => "工具栏", "classwidgets" => "ClassWidgets 2", "office" => "Office COM", "updates" => "更新", "debug" => "调试", "about" => "关于", _ => "外观" };
             PageDescription.Text = tag switch
@@ -834,13 +835,13 @@ namespace RimePPT.Windows
             {
                 return;
             }
-            if (sender is not ToggleButton toggle || toggle.Tag is not string tag)
+            if (sender is not Microsoft.UI.Xaml.Controls.Button toggle || toggle.Tag is not string tag)
             {
                 return;
             }
 
             var settings = AppSettings.Instance;
-            bool isOn = toggle.IsChecked == true;
+            bool isOn = !Array.Exists(settings.GetEnabledToolbarLayouts(), layout => layout.ToString() == tag);
             switch (tag)
             {
                 case "LeftRail": settings.ShowLeftRail = isOn; break;
@@ -850,6 +851,7 @@ namespace RimePPT.Windows
                 case "BottomRight": settings.ShowBottomRight = isOn; break;
             }
             settings.Save();
+            RenderToolbarPreview();
             UpdateLayoutWarning();
 
             // 预览进行中：带新选择重建浮窗（OnShowStartedCore 自带关闭重建）

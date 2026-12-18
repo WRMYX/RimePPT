@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Dispatching;
 using RimePPT.Core;
 using Windows.Graphics;
 
@@ -23,8 +23,27 @@ public static class ToolbarEntranceAnimator
     private static readonly Dictionary<Window, TaskCompletionSource> Entrances = new();
     internal static Task WaitForEntranceAsync(Window window) => Entrances.TryGetValue(window, out var completion)
         ? completion.Task : Task.CompletedTask;
-    private static readonly DispatcherTimer Timer = CreateTimer();
-    private static DispatcherTimer CreateTimer() { var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) }; timer.Tick += Frame; return timer; }
+    // A XAML timer can stall while every toolbar is still outside the monitor.
+    // Only queue one move at a time, even if a cold start blocks the UI thread.
+    private static bool _framePending;
+    private static void RequestFrame(DispatcherQueue dispatcher)
+    {
+        if (_framePending || Motions.Count == 0) return;
+        _framePending = true;
+        _ = ScheduleAsync(dispatcher);
+    }
+
+    private static async Task ScheduleAsync(DispatcherQueue dispatcher)
+    {
+        await Task.Delay(16).ConfigureAwait(false);
+        dispatcher.TryEnqueue(DispatcherQueuePriority.High, () =>
+        {
+            _framePending = false;
+            Frame();
+            RequestFrame(dispatcher);
+        });
+    }
+
     public static void Start(Window window, ToolbarLayout layout, RectInt32 bounds, PointInt32 end)
     {
         Cancel(window);
@@ -37,9 +56,12 @@ public static class ToolbarEntranceAnimator
             ToolbarLayout.RightRail => new PointInt32(bounds.X + bounds.Width, end.Y),
             _ => new PointInt32(end.X, bounds.Y + bounds.Height)
         };
-        window.AppWindow.Move(start); Motions[window] = new(window, start, end, 0, 300);
+        if (window.AppWindow.Position.X != start.X || window.AppWindow.Position.Y != start.Y)
+            window.AppWindow.Move(start);
+        Motions[window] = new(window, start, end, Stopwatch.GetTimestamp(), 300);
+        Core.PresentationDiagnostics.Record("入场请求", layout.ToString());
         Observe(window);
-        Timer.Start();
+        RequestFrame(window.DispatcherQueue);
     }
     public static bool Retarget(Window window, PointInt32 end)
     {
@@ -49,9 +71,9 @@ public static class ToolbarEntranceAnimator
     }
     public static void Cancel(Window window)
     {
+        FirstMoves.Remove(window);
         if (Entrances.Remove(window, out var entrance)) entrance.TrySetResult();
         if (Motions.Remove(window, out var motion)) motion.Completion?.TrySetResult();
-        if (Motions.Count == 0) Timer.Stop();
     }
     public static Task ExitAsync(Window window, ToolbarLayout layout, RectInt32 bounds, bool reverseEntrance = false)
     {
@@ -67,24 +89,33 @@ public static class ToolbarEntranceAnimator
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Motions[window] = new(window, start, end, Stopwatch.GetTimestamp(), reverseEntrance ? 300 : 180, completion, reverseEntrance);
         Observe(window);
-        Timer.Start();
+        RequestFrame(window.DispatcherQueue);
         return completion.Task;
     }
-    private static void Frame(object? sender, object args)
+    private static readonly HashSet<Window> FirstMoves = new();
+    private static void Frame()
     {
         foreach (var motion in new List<Motion>(Motions.Values))
         {
-            if (motion.Started == 0)
-            {
-                Motions[motion.Window] = motion with { Started = Stopwatch.GetTimestamp() };
-                continue;
-            }
+            if (!Motions.TryGetValue(motion.Window, out var current) || current != motion) continue;
             try
             {
-            double t = Math.Clamp(Stopwatch.GetElapsedTime(motion.Started).TotalMilliseconds / motion.Duration, 0, 1);
-            double eased = motion.ReverseEntrance ? Math.Pow(t, 3) : 1 - Math.Pow(1 - t, 3);
-            motion.Window.AppWindow.Move(new((int)Math.Round(motion.Start.X + (motion.End.X - motion.Start.X) * eased), (int)Math.Round(motion.Start.Y + (motion.End.Y - motion.Start.Y) * eased)));
-            if (t >= 1) Cancel(motion.Window);
+                double elapsed = Stopwatch.GetElapsedTime(motion.Started).TotalMilliseconds;
+                double t = Math.Clamp(elapsed / motion.Duration, 0, 1);
+                double eased = motion.ReverseEntrance ? Math.Pow(t, 3) : 1 - Math.Pow(1 - t, 3);
+                var next = new PointInt32(
+                    (int)Math.Round(motion.Start.X + (motion.End.X - motion.Start.X) * eased),
+                    (int)Math.Round(motion.Start.Y + (motion.End.Y - motion.Start.Y) * eased));
+                var position = motion.Window.AppWindow.Position;
+                if (position.X != next.X || position.Y != next.Y)
+                    motion.Window.AppWindow.Move(next);
+                if (motion.Completion is null && motion.Window is RimePPT.Windows.ToolbarWindow toolbar)
+                {
+                    if (FirstMoves.Add(toolbar))
+                        Core.PresentationDiagnostics.Record("入场首次调度", $"{toolbar.Layout} {elapsed:F1}ms");
+                    if (t >= 1) Core.PresentationDiagnostics.Record("入场到位", $"{toolbar.Layout} {elapsed:F1}ms");
+                }
+                if (t >= 1) Cancel(motion.Window);
             }
             catch (Exception ex) { Cancel(motion.Window); CrashReporter.Report(ex, "toolbar-animation"); }
         }

@@ -10,12 +10,12 @@
     Title="RimePPT Toolbar">
 
     <!--  主题配色由代码 ApplyTheme() 直接换刷子（原因见代码注释）。
-          每个窗口只承载一张卡片：窗口与卡片同尺寸，内部无透明区域。  -->
+          每个工具栏窗口使用原生窗口区域裁出分组间隙。  -->
     <Grid x:Name="RootGrid" Background="Transparent">
         <!--  侧栏形态（截图一）：竖排单列  -->
         <Border x:Name="SideCard"
                 CornerRadius="8"
-                Padding="2"
+                Padding="0"
                 VerticalAlignment="Center"
                 Visibility="Collapsed">
             <ItemsControl x:Name="SideList" ManipulationMode="None">
@@ -30,7 +30,7 @@
         <!--  底栏形态（截图二）：三组各一张横排卡片  -->
         <Border x:Name="BottomCard"
                 CornerRadius="8"
-                Padding="2"
+                Padding="0"
                 VerticalAlignment="Bottom"
                 HorizontalAlignment="Left"
                 Visibility="Collapsed">

@@ -8,6 +8,36 @@ var view = new InkViewport(1920, 1080);
 var tests = new List<(string Name, Action Run)>();
 void Test(string name, Action run) => tests.Add((name, run));
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+Test("device reset keeps the pending draw waiter and invalidates a completed frame", () =>
+{
+    var signal = new InkFrameSignal();
+    var first = signal.Pending;
+    signal.DeviceReset();
+    Check(first == signal.Pending && !signal.Ready, "pending waiter lost");
+    signal.Complete(true);
+    Check(first.IsCompletedSuccessfully && signal.Ready, "first frame missing");
+    signal.DeviceReset();
+    Check(first != signal.Pending && !signal.Ready, "stale frame reused");
+});
+Test("new presentation retires warmup and failed frames never signal readiness", () =>
+{
+    var signal = new InkFrameSignal();
+    var warm = signal.Pending;
+    signal.Restart();
+    Check(warm.IsCompletedSuccessfully && !warm.Result && !signal.Ready, "warmup leaked");
+    signal.Complete(false);
+    Check(!signal.Complete(true) && !signal.Ready, "late draw revived failed surface");
+});
+Test("annotation retry waits three seconds and cancels on show end", () =>
+{
+    using var session = new CancellationTokenSource();
+    var cancelled = InkFrameSignal.WaitForRetryAsync(session.Token);
+    session.Cancel();
+    Check(cancelled.IsCanceled, "retry survived show end");
+    var elapsed = Stopwatch.StartNew();
+    InkFrameSignal.WaitForRetryAsync(CancellationToken.None).GetAwaiter().GetResult();
+    Check(elapsed.ElapsedMilliseconds >= 2950, "premature retry");
+});
 Test("ink archive follows identical content but rejects a replacement at the same path", () =>
 {
     var folder = Directory.CreateTempSubdirectory("rimeppt-ink-test-");
@@ -105,6 +135,57 @@ Test("pinned launchers migrate after existing commands", () => {
     var order = s.GetToolbarItemOrder(ToolbarLayout.LeftRail);
     Check(order.Last() == "launcher:app", "legacy launcher must append");
     Check(order.Take(order.Count - 1).SequenceEqual(s.GetToolbarCommands(ToolbarLayout.LeftRail).Select(AppSettings.CommandKey)), "commands preserved");
+});
+Test("sync rails mirrors launchers, order and boundaries in both directions", () => {
+    var s = new AppSettings();
+    var left = ToolbarLayout.LeftRail;
+    var right = ToolbarLayout.RightRail;
+    s.QuickLaunchEntries.Add(new() { Id = "one", Name = "Demo", Path = "test.exe", PinnedLayout = left });
+    s.Link(left, true);
+    Check(s.GetToolbarItemOrder(right).Contains("launcher:one"), "missing legacy pin");
+    var keys = new[] { "command:Undo", ToolbarLayoutItem.Create(true), "launcher:one", ToolbarLayoutItem.Create(false), "command:Tools" };
+    s.SetToolbarItemOrder(right, keys);
+    var restored = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(s))!;
+    Check(restored.Linked(right) && restored.GetToolbarItemOrder(left).SequenceEqual(keys), "sync lost after reload");
+    restored.Link(right, false);
+    restored.SetToolbarItemOrder(left, new[] { "command:Redo" });
+    Check(restored.GetToolbarItemOrder(right).SequenceEqual(keys) && !restored.QuickLaunchEntries.Single().IsPinned(left), "pins not independent");
+});
+Test("bottom sync is independent and cannot affect center", () => {
+    var s = new AppSettings();
+    var center = s.GetToolbarItemOrder(ToolbarLayout.BottomCenter).ToArray();
+    s.Link(ToolbarLayout.BottomRight, true);
+    s.SetToolbarItemOrder(ToolbarLayout.BottomLeft, new[] { "command:Next" });
+    Check(!s.Linked(ToolbarLayout.LeftRail) && s.GetToolbarItemOrder(ToolbarLayout.BottomRight).Single() == "command:Next", "wrong pair");
+    Check(s.GetToolbarItemOrder(ToolbarLayout.BottomCenter).SequenceEqual(center), "center changed");
+});
+Test("reserved space anchors for single and double history buttons", () => {
+    foreach (double gap in new[] { 56d, 112d, 125d })
+    {
+        foreach (var layout in Enum.GetValues<ToolbarLayout>())
+        {
+            var leading = ToolbarLayoutItem.LeadingSpace(layout, gap);
+            Check(leading >= 0 && leading <= gap, "outside screen edge");
+            if (layout == ToolbarLayout.BottomLeft) Check(leading == 0, "left origin moved");
+            else if (layout == ToolbarLayout.BottomRight) Check(leading == gap, "right edge moved");
+            else Check(leading == gap - leading, "center moved");
+        }
+    }
+});
+Test("independent zone selection does not propagate to synced partner", () => {
+    var s = new AppSettings { ShowLeftRail = false, ShowRightRail = true };
+    s.Link(ToolbarLayout.LeftRail, true);
+    Check(s.GetEnabledToolbarLayouts().Contains(ToolbarLayout.RightRail) &&
+        !s.GetEnabledToolbarLayouts().Contains(ToolbarLayout.LeftRail), "zone visibility linked");
+});
+Test("history visibility matrix respects configured commands and per-page availability", () => {
+    for (int mask = 0; mask < 16; mask++)
+    {
+        bool undo = (mask & 1) != 0, redo = (mask & 2) != 0, canUndo = (mask & 4) != 0, canRedo = (mask & 8) != 0;
+        Check(ToolbarLayoutItem.ShowHistory(true, undo, redo, canUndo, canRedo) == ((mask & (mask >> 2) & 3) != 0), "visibility " + mask);
+        Check(ToolbarLayoutItem.ShowHistory(false, undo, redo, canUndo, canRedo), "disabled setting");
+    }
+    Check(new AppSettings().AutoHideUndoRedo, "default");
 });
 Test("mixed toolbar order survives JSON and is independent per position", () => {
     var s = new AppSettings();
@@ -308,14 +389,47 @@ Test("pen reset clears drawing choices without changing other settings", () => {
     Check(s.PenColor == "red" && s.CustomPenArgb is null && s.PenThickness == 4 && s.PenShape == InkShape.Freehand && s.PenLineStyle == InkLineStyle.Solid, "reset incomplete");
     Check(s.InkBackend == InkBackend.Native && s.EraserHeightDip == 120 && s.RunAtStartup, "unrelated settings changed");
 });
-Test("developer unlock and launcher pinning survive restart with exclusive experiments", () => {
+Test("developer layout migrates once and survives leaving developer mode", () => {
     var s = new AppSettings { DeveloperModeEnabled = true, SeparateExitToolbarEnabled = true,
         QuickLaunchEntries = new() { new() { Name = "课堂", Path = "example.pptx", PinnedLayout = ToolbarLayout.RightRail } } };
     var restored = AppSettings.FromExistingJson(JsonSerializer.Serialize(s));
-    Check(restored.DeveloperModeEnabled && restored.SeparateExitToolbarEnabled && !restored.ExitSeparatorEnabled, "developer state lost");
+    Check(restored.DeveloperModeEnabled && !restored.SeparateExitToolbarEnabled && !restored.ExitSeparatorEnabled, "developer state lost");
     Check(restored.QuickLaunchEntries[0].PinnedLayout == ToolbarLayout.RightRail && restored.QuickLaunchEntries[0].Name == "课堂", "pin lost");
+    var migrated = restored.GetToolbarItemOrder(ToolbarLayout.LeftRail).ToArray();
+    Check(migrated.Count(ToolbarLayoutItem.IsGroup) == 1, "missing independent exit");
     restored.DeveloperModeEnabled = false; restored.Validate();
+    restored = AppSettings.FromExistingJson(JsonSerializer.Serialize(restored));
+    Check(restored.GetToolbarItemOrder(ToolbarLayout.LeftRail).SequenceEqual(migrated), "migration repeated");
     Check(!restored.SeparateExitToolbarEnabled && !restored.ExitSeparatorEnabled, "locked experiments active");
+});
+Test("multiple dividers and groups survive all five toolbar layouts", () =>
+{
+    var s = new AppSettings();
+    foreach (var layout in Enum.GetValues<ToolbarLayout>())
+    {
+        var keys = s.GetToolbarItemOrder(layout).ToList();
+        for (int i = keys.Count - 1; i > 0; i--) keys.Insert(i, ToolbarLayoutItem.Create(i % 2 == 0));
+        s.SetToolbarItemOrder(layout, keys);
+        var restored = AppSettings.FromExistingJson(JsonSerializer.Serialize(s));
+        Check(keys.SequenceEqual(restored.GetToolbarItemOrder(layout)), "lost layout " + layout);
+    }
+});
+Test("boundary cleanup drops empty groups and keeps stable unique identities", () =>
+{
+    string a = ToolbarLayoutItem.Create(true), b = ToolbarLayoutItem.Create(false);
+    var clean = ToolbarLayoutItem.Normalize(new[] { b, "x", a, a, "missing", "y", ToolbarLayoutItem.Create(false) }, new() { "x", "y" });
+    Check(clean.SequenceEqual(new[] { "x", a, "y" }), "invalid edges");
+    Check(!ToolbarLayoutItem.Valid(new[] { "x", a, b, "y" }), "adjacent boundaries");
+    Check(!ToolbarLayoutItem.Valid(new[] { "x", b }), "trailing boundary");
+});
+Test("legacy separator persists when debug mode is disabled", () =>
+{
+    var s = new AppSettings { DeveloperModeEnabled = true, ExitSeparatorEnabled = true };
+    s.Validate();
+    s.DeveloperModeEnabled = false;
+    s.Validate();
+    var order = s.GetToolbarItemOrder(ToolbarLayout.BottomCenter);
+    Check(ToolbarLayoutItem.IsBoundary(order[^2]) && !ToolbarLayoutItem.IsGroup(order[^2]), "separator lost");
 });
 Test("single dot commits once", () => {
     var s = Session(); Check(s.Begin(1, S(100, 100), Pen()), "begin");

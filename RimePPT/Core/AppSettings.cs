@@ -72,23 +72,55 @@ namespace RimePPT.Core
         public IReadOnlyList<string> GetToolbarItemOrder(ToolbarLayout layout)
         {
             var available = GetToolbarCommands(layout).Select(CommandKey)
-                .Concat(QuickLaunchEntries.Where(x => x.PinnedLayout == layout).Select(x => "launcher:" + x.Id)).ToList();
+                .Concat(QuickLaunchEntries.Where(x => x.IsPinned(layout)).Select(x => "launcher:" + x.Id)).ToList();
             ToolbarItemOrderByLayout ??= new();
             var previous = ToolbarItemOrderByLayout.TryGetValue(layout, out var order) ? order : new List<string>();
-            var normalized = (previous ?? new()).Where(available.Contains).Concat(available).Distinct().ToList();
+            var normalized = ToolbarLayoutItem.Normalize(previous ?? new(), available);
             ToolbarItemOrderByLayout[layout] = normalized;
             return normalized.AsReadOnly();
         }
+        public bool SyncSideToolbars { get; set; }
+        public bool SyncBottomSideToolbars { get; set; }
+        public bool AutoHideUndoRedo { get; set; } = true;
+
+        internal static ToolbarLayout? Peer(ToolbarLayout layout) => layout switch
+        {
+            ToolbarLayout.LeftRail => ToolbarLayout.RightRail,
+            ToolbarLayout.RightRail => ToolbarLayout.LeftRail,
+            ToolbarLayout.BottomLeft => ToolbarLayout.BottomRight,
+            ToolbarLayout.BottomRight => ToolbarLayout.BottomLeft,
+            _ => null
+        };
+        internal bool Linked(ToolbarLayout layout) => layout switch
+        {
+            ToolbarLayout.LeftRail or ToolbarLayout.RightRail => SyncSideToolbars,
+            ToolbarLayout.BottomLeft or ToolbarLayout.BottomRight => SyncBottomSideToolbars,
+            _ => false
+        };
+        internal void Link(ToolbarLayout source, bool enabled)
+        {
+            if (Peer(source) is null) return;
+            if (source is ToolbarLayout.LeftRail or ToolbarLayout.RightRail) SyncSideToolbars = enabled;
+            else SyncBottomSideToolbars = enabled;
+            if (enabled) SetToolbarItemOrder(source, GetToolbarItemOrder(source));
+        }
+
         public void SetToolbarItemOrder(ToolbarLayout layout, IEnumerable<string> keys)
         {
             var selected = keys.Distinct().ToList();
-            var commands = GetToolbarCommands(layout).Where(x => selected.Contains(CommandKey(x))).ToList();
-            SetToolbarCommands(layout, commands.OrderBy(c => selected.IndexOf(CommandKey(c))));
-            foreach (var entry in QuickLaunchEntries.Where(x => x.PinnedLayout == layout))
-                if (!selected.Contains("launcher:" + entry.Id)) entry.PinnedLayout = null;
-            ToolbarItemOrderByLayout ??= new();
-            ToolbarItemOrderByLayout[layout] = selected;
-            GetToolbarItemOrder(layout);
+            var commands = ToolbarConfiguration.Commands.Select(x => x.Command)
+                .Where(x => selected.Contains(CommandKey(x))).OrderBy(x => selected.IndexOf(CommandKey(x))).ToList();
+            SetToolbarCommands(layout, commands);
+            void Apply(ToolbarLayout position)
+            {
+                foreach (var entry in QuickLaunchEntries)
+                    entry.Pin(position, selected.Contains("launcher:" + entry.Id));
+                ToolbarItemOrderByLayout ??= new();
+                ToolbarItemOrderByLayout[position] = new(selected);
+                GetToolbarItemOrder(position);
+            }
+            Apply(layout);
+            if (Linked(layout) && Peer(layout) is { } peer) Apply(peer);
         }
         public HashSet<string>? VisibleToolItems { get; set; }
         public List<QuickLaunchEntry> QuickLaunchEntries { get; set; } = new();
@@ -96,7 +128,7 @@ namespace RimePPT.Core
         public bool IsToolVisible(string key) => VisibleToolItems?.Contains(key) ?? true;
         public IReadOnlyList<ToolbarCommand> GetToolbarCommands(ToolbarLayout layout)
         {
-            NormalizeToolbarConfiguration();
+            if (ToolbarCommandsByLayout?.ContainsKey(layout) != true) NormalizeToolbarConfiguration();
             return ToolbarCommandsByLayout![layout].AsReadOnly();
         }
         public void SetToolbarCommands(ToolbarLayout layout, IEnumerable<ToolbarCommand> commands)
@@ -104,6 +136,8 @@ namespace RimePPT.Core
             if (!Enum.IsDefined(layout)) throw new ArgumentOutOfRangeException(nameof(layout));
             NormalizeToolbarConfiguration();
             ToolbarCommandsByLayout![layout] = ToolbarConfiguration.Normalize(layout, commands);
+            if (Linked(layout) && Peer(layout) is { } peer)
+                ToolbarCommandsByLayout[peer] = new(ToolbarCommandsByLayout[layout]);
         }
         internal void AddToolbarCommand(ToolbarLayout layout, ToolbarCommand command)
         {
@@ -183,8 +217,21 @@ namespace RimePPT.Core
                 if (string.IsNullOrWhiteSpace(entry.Id) || !ids.Add(entry.Id)) { entry.Id = Guid.NewGuid().ToString("N"); ids.Add(entry.Id); }
                 if (entry.PinnedLayout is { } position && !Enum.IsDefined(position)) entry.PinnedLayout = null;
             }
-            if (!DeveloperModeEnabled) { ExitSeparatorEnabled = false; SeparateExitToolbarEnabled = false; }
-            if (SeparateExitToolbarEnabled) ExitSeparatorEnabled = false;
+            if (DeveloperModeEnabled && (SeparateExitToolbarEnabled || ExitSeparatorEnabled))
+            {
+                foreach (var layout in Enum.GetValues<ToolbarLayout>())
+                {
+                    var order = GetToolbarItemOrder(layout).ToList();
+                    int exit = order.IndexOf(CommandKey(ToolbarCommand.ExitShow));
+                    if (exit < 0 || order.Count < 2) continue;
+                    if (SeparateExitToolbarEnabled && exit + 1 < order.Count)
+                        order.Insert(exit + 1, ToolbarLayoutItem.Create(true));
+                    if (exit > 0) order.Insert(exit, ToolbarLayoutItem.Create(SeparateExitToolbarEnabled));
+                    ToolbarItemOrderByLayout[layout] = order;
+                    GetToolbarItemOrder(layout);
+                }
+            }
+            ExitSeparatorEnabled = SeparateExitToolbarEnabled = false;
             if (!Enum.IsDefined(InkBackend)) InkBackend = InkBackend.Native;
             if (!Enum.IsDefined(InkPageAnimation) || InkPageAnimation == InkPageAnimationMode.Retract) InkPageAnimation = InkPageAnimationMode.Fade;
             InkFadeDurationMs = Math.Clamp(InkFadeDurationMs, 100, 1000);

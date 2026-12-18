@@ -27,27 +27,12 @@ public sealed partial class SettingsWindow
             DeveloperNav.Visibility = Visibility.Visible;
         };
         var tests = new StackPanel { Spacing = 12, Padding = new Thickness(16) };
-        tests.Children.Add(new TextBlock { Text = "实验功能", FontSize = 20 });
-        var separator = new ToggleSwitch { IsOn = AppSettings.Instance.ExitSeparatorEnabled, OnContent = "", OffContent = "", MinWidth = 0 };
-        var separate = new ToggleSwitch { IsOn = AppSettings.Instance.SeparateExitToolbarEnabled, OnContent = "", OffContent = "", MinWidth = 0 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(separator, "退出按钮旁显示分隔线");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(separate, "退出按钮使用独立工具栏");
-        bool changing = false;
-        void Save()
-        {
-            var s = AppSettings.Instance; s.ExitSeparatorEnabled = separator.IsOn;
-            s.SeparateExitToolbarEnabled = separate.IsOn; s.Save();
-        }
-        separator.Toggled += (_, _) => { if (changing) return; changing = true; if (separator.IsOn) separate.IsOn = false; Save(); changing = false; };
-        separate.Toggled += (_, _) => { if (changing) return; changing = true; if (separate.IsOn) separator.IsOn = false; Save(); changing = false; };
-        tests.Children.Add(new RimePPT.Controls.SettingRow { Title = "退出按钮旁显示分隔线", Editor = separator, EditorWidth = 60, RowPadding = new Thickness(0, 8, 0, 8) });
-        tests.Children.Add(new RimePPT.Controls.SettingRow { Title = "退出按钮使用独立工具栏", Editor = separate, EditorWidth = 60, RowPadding = new Thickness(0, 8, 0, 8) });
+        tests.Children.Add(new TextBlock { Text = "开发者调试", FontSize = 20 });
         var exit = new Button { Content = "退出开发者调试", MinHeight = 40 };
         exit.Click += (_, _) =>
         {
-            changing = true; separator.IsOn = false; separate.IsOn = false; changing = false;
             var s = AppSettings.Instance; s.DeveloperModeEnabled = false;
-            s.ExitSeparatorEnabled = false; s.SeparateExitToolbarEnabled = false; s.Save();
+            s.Save();
             DeveloperNav.Visibility = Visibility.Collapsed; Nav.SelectedItem = Nav.MenuItems[0];
         };
         tests.Children.Add(exit);

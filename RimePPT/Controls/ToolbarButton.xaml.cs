@@ -18,6 +18,13 @@ public sealed partial class ToolbarButton : UserControl
     private Viewbox? _pageLabelBox;
     private bool _guidePreview;
     private bool _normalChecked;
+    private Border? _selectionBackground;
+
+    private void UpdateSelectionBackground(bool selected)
+    {
+        if (_selectionBackground is not null)
+            _selectionBackground.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+    }
     private bool _normalEnabled = true;
     internal void SetGuidePreview(bool enabled)
     {
@@ -87,10 +94,18 @@ public sealed partial class ToolbarButton : UserControl
         }
         else content.Children.Add(_label);
         _button = Command is ToolbarCommand.Annotate or ToolbarCommand.Eraser or ToolbarCommand.SelectPointer ? new ToggleButton() : new Button();
+        if (_button is ToggleButton toggle) toggle.IsChecked = _normalChecked;
+        _button.IsEnabled = _guidePreview || _normalEnabled;
+        if (Command is ToolbarCommand.Undo or ToolbarCommand.Redo)
+            _button.Resources["ButtonBackgroundDisabled"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _button.Content = content;
         _button.MinWidth = 44; _button.MinHeight = 44;
         _button.Padding = new Thickness(10, 8, 10, 8);
         _button.BorderThickness = new Thickness(0);
+        _button.CornerRadius = new CornerRadius(6);
+        _button.Margin = new Thickness(0);
+        _button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _button.VerticalAlignment = VerticalAlignment.Stretch;
         // Tool activation must not become a ScrollViewer pan on touch displays.
         ConfigureToolInput(_button);
         _button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -106,7 +121,19 @@ public sealed partial class ToolbarButton : UserControl
             frame.Child = _button;
             _host.Children.Add(frame);
         }
-        else _host.Children.Add(_button);
+        else
+        {
+            if (_button is ToggleButton toggleButton)
+            {
+                _selectionBackground = new Border { CornerRadius = new CornerRadius(6), IsHitTestVisible = false,
+                    Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"] };
+                _host.Children.Add(_selectionBackground);
+                toggleButton.Checked += (_, _) => UpdateSelectionBackground(true);
+                toggleButton.Unchecked += (_, _) => UpdateSelectionBackground(false);
+                UpdateSelectionBackground(toggleButton.IsChecked == true);
+            }
+            _host.Children.Add(_button);
+        }
     }
     internal static void ConfigureToolInput(ButtonBase button)
     {

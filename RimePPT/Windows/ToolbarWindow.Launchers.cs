@@ -11,14 +11,12 @@ public sealed partial class ToolbarWindow
     internal string ExtraConfiguration { get; private set; } = "";
     internal static string ExtrasSignature(ToolbarLayout layout) =>
         AppSettings.Instance.UseSelectionArrow + "|" +
-        $"{AppSettings.Instance.DeveloperModeEnabled}:{AppSettings.Instance.ExitSeparatorEnabled}:{AppSettings.Instance.SeparateExitToolbarEnabled}:" +
         string.Join(",", AppSettings.Instance.GetToolbarItemOrder(layout)) + ":" +
-        string.Join("|", AppSettings.Instance.QuickLaunchEntries.Where(x => x.PinnedLayout == layout).Select(x => $"{x.Id}:{x.Name}:{x.Path}"));
+        string.Join("|", AppSettings.Instance.QuickLaunchEntries.Where(x => x.IsPinned(layout)).Select(x => $"{x.Id}:{x.Name}:{x.Path}"));
     private void AddPinnedLaunchers(ItemsControl list)
     {
         ExtraConfiguration = ExtrasSignature(_layout);
-        if (_exitOnly) return;
-        foreach (var entry in AppSettings.Instance.QuickLaunchEntries.Where(x => x.PinnedLayout == _layout))
+        foreach (var entry in AppSettings.Instance.QuickLaunchEntries.Where(x => x.IsPinned(_layout)))
         {
             var image = new Image { Width = 24, Height = 24 };
             var panel = new StackPanel { Spacing = 4 };
@@ -61,15 +59,30 @@ public sealed partial class ToolbarWindow
             list.Items.Add(button);
         }
         var original = list.Items.Cast<FrameworkElement>().ToList();
-        var sorted = AppSettings.Instance.GetToolbarItemOrder(_layout).Select(key => original.FirstOrDefault(x =>
-            x is RimePPT.Controls.ToolbarButton tool ? AppSettings.CommandKey(tool.Command) == key : Equals(x.Tag, key)))
-            .Where(x => x is not null).Cast<FrameworkElement>().ToList();
-        foreach (var separator in original.Where(x => x is Border))
-        {
-            int exit = sorted.FindIndex(x => x is RimePPT.Controls.ToolbarButton { Command: ToolbarCommand.ExitShow });
-            if (exit > 0) sorted.Insert(exit, separator);
-        }
+        var order = AppSettings.Instance.GetToolbarItemOrder(_layout);
         list.Items.Clear();
-        foreach (var item in sorted) list.Items.Add(item);
+        foreach (var key in order)
+        {
+            if (ToolbarLayoutItem.IsBoundary(key))
+            {
+                bool group = ToolbarLayoutItem.IsGroup(key);
+                double length = group ? 16 : 1;
+                list.Items.Add(new Border
+                {
+                    Tag = key,
+                    Width = IsBottom ? length : 30,
+                    Height = IsBottom ? 30 : length,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(group ? 0 : 6),
+                    IsHitTestVisible = false,
+                    Background = group ? null : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+                });
+                continue;
+            }
+            var item = original.FirstOrDefault(x => x is RimePPT.Controls.ToolbarButton tool
+                ? AppSettings.CommandKey(tool.Command) == key : Equals(x.Tag, key));
+            if (item is not null) list.Items.Add(item);
+        }
     }
 }

@@ -45,6 +45,21 @@ public sealed class InkRenderer : IDisposable
         _eraserDark = CanvasSvgDocument.LoadFromXml(device, System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Eraser-Dark.svg")));
     }
     public void InvalidateSlide() { _dirty = true; _pending.Clear(); }
+    // Exercise the live stroke path on this device without touching document or undo state.
+    internal void WarmPen()
+    {
+        var viewport = new InkViewport(32, 32);
+        var input = new InkInputSession { Viewport = viewport };
+        var pen = new InkToolSnapshot(InkTool.Pen, 1, new byte[] { 255, 0, 0, 0 }, 4);
+        input.Begin(1, new InkSample(new Vector2(4, 4), 1, InkDevice.Mouse), pen);
+        using var target = new CanvasRenderTarget(_device, 32, 32, 96);
+        using var session = target.CreateDrawingSession();
+        DrawStroke(session, input.Preview!, viewport, false);
+        input.Move(1, new[] { new InkSample(new Vector2(12, 16), 2, InkDevice.Mouse),
+            new InkSample(new Vector2(26, 24), 3, InkDevice.Mouse) });
+        DrawStroke(session, input.Preview!, viewport, false);
+    }
+
     public void Commit(StrokeData stroke) { if (!_dirty) _pending.Add(stroke); }
 
     public void BeginSlideTransition(InkViewport viewport, IReadOnlyList<StrokeData> incoming, InkPageAnimationMode mode, int fadeMs, int replayMs)

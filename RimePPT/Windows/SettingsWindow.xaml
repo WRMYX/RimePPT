@@ -106,6 +106,11 @@
             <Frame x:Name="ContentFrame" Grid.Row="1">
                 <Frame.ContentTransitions><TransitionCollection><animation:NavigationThemeTransition /></TransitionCollection></Frame.ContentTransitions>
             </Frame>
+            <Grid x:Name="EnlargedPreview" Grid.RowSpan="2" Visibility="Collapsed" Margin="12">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Button Content="返回预览" Click="OnPreviewBack"/>
+                <Border Grid.Row="1" x:Name="EnlargedHost"/>
+            </Grid>
             <ScrollViewer x:Name="AppearancePage" Grid.Row="1" Padding="24,0,24,24" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel MaxWidth="960" HorizontalAlignment="Left" Spacing="12">
                     <Border Style="{StaticResource CardBorder}">
@@ -304,55 +309,8 @@
                                 <TextBlock Text="点击屏幕示意图上的区域，显示或隐藏对应工具条" Style="{StaticResource SettingDesc}" />
                             </StackPanel>
                             <Rectangle Style="{StaticResource Divider}" />
-                            <Viewbox Stretch="Uniform" HorizontalAlignment="Center" MaxWidth="420" Margin="16,12"><Border Width="320" Height="180"
-                                    CornerRadius="8"
-                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1">
-                                <Grid>
-                                    <ToggleButton x:Name="ZoneLeftRail" Tag="LeftRail" Click="OnZoneToggled"
-                                                  HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0"
-                                                  ToolTipService.ToolTip="左栏：翻页 · 批注 · 橡皮 · 工具 · 退出">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE76B;" FontSize="14" />
-                                            <TextBlock Text="左栏" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                    <ToggleButton x:Name="ZoneRightRail" Tag="RightRail" Click="OnZoneToggled"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"
-                                                  ToolTipService.ToolTip="右栏：翻页 · 批注 · 橡皮 · 工具 · 退出">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE76C;" FontSize="14" />
-                                            <TextBlock Text="右栏" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                    <ToggleButton x:Name="ZoneBottomLeft" Tag="BottomLeft" Click="OnZoneToggled"
-                                                  HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12,0,0,12"
-                                                  ToolTipService.ToolTip="底左：仅上一页 / 下一页">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE76B;" FontSize="14" />
-                                            <TextBlock Text="底左" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                    <ToggleButton x:Name="ZoneBottomCenter" Tag="BottomCenter" Click="OnZoneToggled"
-                                                  HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
-                                                  ToolTipService.ToolTip="底中：批注 · 橡皮 · 工具 · 退出">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE90F;" FontSize="14" />
-                                            <TextBlock Text="底中" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                    <ToggleButton x:Name="ZoneBottomRight" Tag="BottomRight" Click="OnZoneToggled"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,12"
-                                                  ToolTipService.ToolTip="底右：仅上一页 / 下一页">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE76C;" FontSize="14" />
-                                            <TextBlock Text="底右" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                </Grid>
-                            </Border>
-                            </Viewbox><TextBlock x:Name="LayoutWarning" Padding="16,0,16,12"
+                            <Grid x:Name="ZoneHost" Margin="16,12" />
+                            <TextBlock x:Name="LayoutWarning" Padding="16,0,16,12"
                                        Text="当前未选择任何工具条区域，放映时将没有工具条"
                                        Style="{StaticResource SettingDesc}"
                                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
@@ -622,5 +580,13 @@
             </ScrollViewer>
         </Grid>
     </NavigationView>
+      <!-- 添加功能浮层：窗口内居中，自适应尺寸，不使用 Flyout -->
+      <Grid x:Name="PickerOverlay" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource SmokeFillColorDefaultBrush}" Tapped="OnPickerOverlayTapped">
+        <Border x:Name="PickerCard" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Padding="16"
+                CornerRadius="8" BorderThickness="1"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
+      </Grid>
     </Grid>
 </Window>

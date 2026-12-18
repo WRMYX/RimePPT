@@ -76,8 +76,11 @@ namespace RimePPT.Services
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
         private static readonly IntPtr HwndTopmost = new(-1);
+        private const long WS_EX_TOPMOST = 0x00000008;
         private const long WS_EX_TRANSPARENT = 0x00000020;
         private const long WS_EX_LAYERED = 0x00080000;
+        private const uint WM_WINDOWPOSCHANGING = 0x0046;
+        private const uint GW_HWNDNEXT = 2;
 
         /// <summary>整窗透明度，用于只有纯色背景的引导遮罩。</summary>
         internal static void SetOpacity(Window window, byte opacity)
@@ -101,6 +104,127 @@ namespace RimePPT.Services
         {
             IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPOS
+        {
+            public IntPtr hwnd;
+            public IntPtr hwndInsertAfter;
+            public int x, y, cx, cy;
+            public uint flags;
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+        [DllImport("user32.dll")] private static extern int GetWindowRgnBox(IntPtr hwnd, out RECT rect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        private static readonly Dictionary<IntPtr, Func<IntPtr>> ZOrderAnchors = new();
+        private static readonly SubclassProc ZOrderGuardProc = HandleZOrderGuard;
+        private static readonly UIntPtr ZOrderGuardId = new(0x52494D47);
+
+        /// <summary>
+        /// 返回一组置顶窗口中在 Z-order 里最靠下的可见 HWND，用来把批注层固定压在全部工具条下方。
+        /// </summary>
+        internal static IntPtr GetLowestVisibleTopmost(IEnumerable<Window> windows)
+        {
+            var targets = new HashSet<IntPtr>();
+            foreach (var w in windows)
+            {
+                var h = WinRT.Interop.WindowNative.GetWindowHandle(w);
+                if (h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h) && (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+                    targets.Add(h);
+            }
+            if (targets.Count == 0) return IntPtr.Zero;
+            IntPtr lowest = IntPtr.Zero;
+            int found = 0, scanned = 0;
+            // 不因遇到非置顶隐藏系统窗提前 break，确保跨 ZBID 也能找到全部可见工具栏中最靠下的窗口。
+            for (IntPtr cur = GetTopWindow(IntPtr.Zero); cur != IntPtr.Zero && found < targets.Count && scanned < 256; cur = GetWindow(cur, GW_HWNDNEXT), scanned++)
+            {
+                if (targets.Contains(cur)) { lowest = cur; found++; }
+            }
+            return lowest;
+        }
+
+        /// <summary>把窗口明确置于指定置顶锚点窗口的正下方（仍在普通放映窗口之上）。</summary>
+        internal static void PlaceBelow(Window window, IntPtr anchor)
+        {
+            IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            if (hwnd == IntPtr.Zero || anchor == IntPtr.Zero || hwnd == anchor) return;
+            if (!IsWindow(anchor) || !IsWindowVisible(anchor) || (GetWindowLongW(anchor, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return;
+            SetWindowPos(hwnd, anchor, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+
+        /// <summary>
+        /// 内核消息级 Z-order 守卫：拦截 WM_WINDOWPOSCHANGING，防止批注层插队到任意工具栏上方。
+        /// </summary>
+        internal static void KeepBelowAnchor(Window window, Func<IntPtr> getAnchor)
+        {
+            IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            if (hwnd == IntPtr.Zero) return;
+            ZOrderAnchors[hwnd] = getAnchor;
+            SetWindowSubclass(hwnd, ZOrderGuardProc, ZOrderGuardId, UIntPtr.Zero);
+        }
+
+        private static IntPtr HandleZOrderGuard(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data)
+        {
+            if (message == WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero && ZOrderAnchors.TryGetValue(hwnd, out var getAnchor))
+            {
+                var wp = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+                // 无论系统试图把批注层插到顶端还是任意一个刚激活的工具栏后面，都统一改写到全部工具栏最下方。
+                if ((wp.flags & SWP_NOZORDER) == 0)
+                {
+                    var anchor = getAnchor();
+                    if (anchor != IntPtr.Zero && anchor != hwnd && wp.hwndInsertAfter != anchor &&
+                        IsWindow(anchor) && IsWindowVisible(anchor) && (GetWindowLongW(anchor, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+                    {
+                        wp.hwndInsertAfter = anchor;
+                        Marshal.StructureToPtr(wp, lParam, false);
+                    }
+                }
+            }
+            if (message == 0x0082)
+            {
+                ZOrderAnchors.Remove(hwnd);
+                RemoveWindowSubclass(hwnd, ZOrderGuardProc, id);
+            }
+            return DefSubclassProc(hwnd, message, wParam, lParam);
+        }
+
+        /// <summary>诊断批注层落笔点是否落在可见工具栏上，记录 Z-order 与 WindowFromPoint 信息。</summary>
+        internal static bool LogIfHitsVisibleToolbar(Window annotation, int clientX, int clientY, IEnumerable<Window> toolbars)
+        {
+            var annHwnd = WinRT.Interop.WindowNative.GetWindowHandle(annotation);
+            var pt = new POINT { X = clientX, Y = clientY };
+            if (!ClientToScreen(annHwnd, ref pt)) return false;
+            foreach (var tb in toolbars)
+            {
+                var h = WinRT.Interop.WindowNative.GetWindowHandle(tb);
+                if (h == IntPtr.Zero || !IsWindowVisible(h) || !GetWindowRect(h, out var rc)) continue;
+                int left = rc.Left, top = rc.Top, right = rc.Right, bottom = rc.Bottom;
+                if (GetWindowRgnBox(h, out var rgn) > 1)
+                {
+                    left = rc.Left + rgn.Left; top = rc.Top + rgn.Top;
+                    right = rc.Left + rgn.Right; bottom = rc.Top + rgn.Bottom;
+                }
+                if (pt.X < left || pt.X >= right || pt.Y < top || pt.Y >= bottom) continue;
+                int annZ = -1, tbZ = -1, idx = 0;
+                for (IntPtr cur = GetTopWindow(IntPtr.Zero); cur != IntPtr.Zero && (annZ < 0 || tbZ < 0) && idx < 256; cur = GetWindow(cur, GW_HWNDNEXT), idx++)
+                {
+                    if (cur == annHwnd) annZ = idx;
+                    if (cur == h) tbZ = idx;
+                }
+                var wfp = WindowFromPoint(pt);
+                Core.CrashReporter.Log($"toolbar click-through diagnostic: screen=({pt.X},{pt.Y}) ann=0x{annHwnd:X}(z={annZ}) tb=0x{h:X}(z={tbZ},ex=0x{GetWindowLongW(h, GWL_EXSTYLE):X8},rect={left},{top},{right},{bottom}) wfp=0x{wfp:X} fg=0x{GetForegroundWindow():X}");
+                return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -369,6 +493,16 @@ namespace RimePPT.Services
             IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             int value = DWMWA_COLOR_NONE;
             DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref value, sizeof(int));
+        }
+
+        internal static void SuppressToolbarFrame(Window window)
+        {
+            // The XAML cards supply the corners. Leave the transparent client backdrop intact.
+            const int nonClientPolicy = 2, cornerPreference = 33;
+            int disabled = 1, noRounding = 1;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            DwmSetWindowAttribute(hwnd, nonClientPolicy, ref disabled, sizeof(int));
+            DwmSetWindowAttribute(hwnd, cornerPreference, ref noRounding, sizeof(int));
         }
     }
 }
