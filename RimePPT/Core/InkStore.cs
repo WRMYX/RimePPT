@@ -122,8 +122,7 @@ namespace RimePPT.Core
         {
             try
             {
-                File.AppendAllText(
-                    Path.Combine(Path.GetTempPath(), "rimeppt_app.log"),
+                AppLog.Write("Ink",
                     $"{DateTime.Now:HH:mm:ss.fff} [ink] {message}\r\n");
             }
             catch

@@ -9,6 +9,7 @@ public sealed partial class SettingsWindow
     private void EnableDeveloperMode()
     {
         DeveloperNav.Visibility = Visibility.Visible;
+        SyncToolbarMaterialControls();
     }
     private int _developerClicks;
     private DateTime _developerLastClick;
@@ -32,6 +33,7 @@ public sealed partial class SettingsWindow
         exit.Click += (_, _) =>
         {
             var s = AppSettings.Instance; s.DeveloperModeEnabled = false;
+            SyncToolbarMaterialControls();
             s.Save();
             DeveloperNav.Visibility = Visibility.Collapsed; Nav.SelectedItem = Nav.MenuItems[0];
         };

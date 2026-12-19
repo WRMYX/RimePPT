@@ -61,6 +61,11 @@ public sealed partial class ToolbarWindow
         _undoAvailable = _redoAvailable = false;
         _historyCollapsed = new();
         _historyGap = 0;
+        if (_materialSuspendedForHistory)
+        {
+            _materialSuspendedForHistory = false;
+            ApplyMaterial();
+        }
         RootGrid.Opacity = 1;
     }
 
@@ -160,6 +165,11 @@ public sealed partial class ToolbarWindow
         if (!animate || delta <= 0)
         {
             StopHistory();
+            if (_materialSuspendedForHistory)
+            {
+                _materialSuspendedForHistory = false;
+                ApplyMaterial();
+            }
             Arrange(show);
             _toolArrow?.EndHistoryMotion();
             return;
@@ -177,6 +187,11 @@ public sealed partial class ToolbarWindow
                 foreach (var item in hidden) item.Visibility = Visibility.Visible;
                 RootGrid.Opacity = 1;
                 RootGrid.IsHitTestVisible = !_changingVisibility;
+                if (_usingSystemMaterial)
+                {
+                    _materialSuspendedForHistory = true;
+                    ApplyMaterial(suspendForHistory: true);
+                }
                 SuspendRegion();
                 // Collapsed -> Visible invalidates measure. On hide the expanded slots are already valid.
                 if (show) RootGrid.UpdateLayout();
@@ -186,6 +201,11 @@ public sealed partial class ToolbarWindow
             if (_historyPlan == null)
             {
                 StopHistory();
+                if (_materialSuspendedForHistory)
+                {
+                    _materialSuspendedForHistory = false;
+                    ApplyMaterial();
+                }
                 Arrange(show);
                 _toolArrow?.EndHistoryMotion();
                 return;
@@ -277,6 +297,12 @@ public sealed partial class ToolbarWindow
                     RootGrid.UpdateLayout();
                 }
                 RefreshGroupMask(layoutReady: true);
+                if (_materialSuspendedForHistory)
+                {
+                    _materialSuspendedForHistory = false;
+                    ApplyMaterial();
+                    RefreshGroupMask(layoutReady: true);
+                }
             }
             finally { _suppressPlacement = false; }
             double arrowStart = timer.Elapsed.TotalMilliseconds;
@@ -318,7 +344,7 @@ public sealed partial class ToolbarWindow
                 offset = a - start;
                 scale = Math.Max(.01, (b - a) / (end - start));
             }
-            var card = new Border { Background = _backgroundLayer.Background, Opacity = AppSettings.Instance.ToolbarBackgroundOpacity / 100d,
+            var card = new Border { Background = _backgroundLayer.Background, Opacity = _materialSuspendedForHistory ? 0.85 : AppSettings.Instance.ToolbarBackgroundOpacity / 100d,
                 CornerRadius = _backgroundLayer.CornerRadius, IsHitTestVisible = false,
                 Width = bottom ? end - start : cross, Height = bottom ? cross : end - start };
             Microsoft.UI.Xaml.Controls.Canvas.SetLeft(card, bottom ? start : 0);

@@ -17,7 +17,6 @@ internal sealed class ToolbarOnboardingSession
     private readonly List<Step> _steps = new();
     private readonly List<ToolbarWindow> _windows = new();
     private readonly List<OnboardingOverlayWindow> _overlays = new();
-    private string? _subject;
     internal bool TryPreviewCommand(ToolbarCommand command)
     {
         if (!IsRunning) return false;
@@ -90,8 +89,7 @@ internal sealed class ToolbarOnboardingSession
     {
         Stop();
         _complete = complete;
-        _subject = ClassWidgetsCourseReader.ReadCurrentSubject();
-        if (!force && !OnboardingState.ShouldShow(_subject)) return;
+        if (!force && !OnboardingState.ShouldShow()) return;
         int version = _version;
         _waiting = true;
         try
@@ -139,7 +137,6 @@ internal sealed class ToolbarOnboardingSession
         _windows.Clear();
         foreach (var overlay in _overlays) overlay.Close();
         _overlays.Clear();
-        _subject = null;
         _steps.Clear();
         _marked = false;
     }
@@ -188,7 +185,7 @@ internal sealed class ToolbarOnboardingSession
         // TeachingTip 没有 Opened 事件；正文进入 popup 的可视树后才消耗首次引导。
         if (_marked || !ReferenceEquals(sender, _tipContent) || _tip?.IsOpen != true) return;
         _marked = true;
-        OnboardingState.TryMarkShown(_subject);
+        OnboardingState.TryMarkShown();
     }
 
     private void OnNext(TeachingTip sender, object args)

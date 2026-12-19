@@ -1,6 +1,7 @@
-#Requires -Version 7.2
-param([string]$OutputDirectory = '', [string]$Version = '')
+﻿#Requires -Version 7.2
+param([string]$OutputDirectory = '', [string]$Version = '', [switch]$ReleaseBuild)
 $ErrorActionPreference = 'Stop'
+$isReleaseBuild = $ReleaseBuild.IsPresent -or ($PSBoundParameters.ContainsKey('Version') -and -not [string]::IsNullOrWhiteSpace($Version))
 $projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $Version) {
     [xml]$manifest = Get-Content (Join-Path $projectRoot 'RimePPT/Package.appxmanifest') -Raw
@@ -17,7 +18,7 @@ $runtime = $bundle
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 # WinUI XAML targets concatenate filenames with OutputPath; the separator is required.
 $build = (Join-Path $stage 'build') + [IO.Path]::DirectorySeparatorChar
-& dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:OutputPath=$build" --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -p:UseSlimSdk=true -o $runtime
+& dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:RimeReleaseBuild=$($isReleaseBuild.ToString().ToLowerInvariant())" "-p:OutputPath=$build" --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -p:UseSlimSdk=true -o $runtime
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed; no ZIP created.' }
 # The main project includes the optional Office integration payload in every channel.
 # WinUI MUI folders are native resources, so managed satellite filtering alone is insufficient.

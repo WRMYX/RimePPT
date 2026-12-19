@@ -70,5 +70,12 @@ internal static class GitHubUpdateTests
             }
             check(!File.Exists(Path.Combine(root,"escape.txt")),"no traversal write");
         });
+        test("WhatsNew title distinguishes local dev builds from release builds", () => {
+            check(GitHubUpdateService.FormatWhatsNewTitle(new Version(1, 2, 2, 0), isReleaseBuild: false) == "新版亮点 · 开发预览", "local dev shows preview label");
+            check(GitHubUpdateService.FormatWhatsNewTitle(new Version(1, 3, 0, 0), isReleaseBuild: true) == "新版亮点 · v1.3.0", "release shows vMAJOR.MINOR.PATCH");
+            check(GitHubUpdateService.FormatWhatsNewTitle(new Version(1, 4), isReleaseBuild: true) == "新版亮点 · v1.4.0", "two-part version normalizes patch");
+            check(GitHubUpdateService.FormatWhatsNewTitle(new Version(0, 0, 0, 0), isReleaseBuild: true) == "新版亮点 · 开发预览", "zero version falls back to preview");
+            check(!GitHubUpdateService.ReadReleaseBuildMetadata(typeof(GitHubUpdateTests).Assembly), "test assembly defaults to non-release");
+        });
     }
 }

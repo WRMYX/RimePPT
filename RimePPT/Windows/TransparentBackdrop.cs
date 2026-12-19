@@ -66,7 +66,7 @@ public sealed class TransparentBackdrop : SystemBackdrop
     private void OnThemeChanged(FrameworkElement sender, object args) => ReapplyWindowBackground();
     private void ReapplyWindowBackground()
     {
-        if (_closed || !IsReady || _brush is null || _window is null) return;
+        if (_closed || !IsReady || _brush is null || _window is null || !ReferenceEquals(_window.SystemBackdrop, this)) return;
         try
         {
             // Apply through the Window target as well as the island target. This explicitly

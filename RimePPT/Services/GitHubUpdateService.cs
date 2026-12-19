@@ -38,6 +38,22 @@ internal sealed class GitHubUpdateService
             return Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0, 0);
         }
     }
+    public static bool IsReleaseBuild => Channel == GitHubUpdateChannel.Store || ReadReleaseBuildMetadata(Assembly.GetExecutingAssembly());
+    internal static bool ReadReleaseBuildMetadata(Assembly assembly)
+    {
+        foreach (var attr in assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+        {
+            if (string.Equals(attr.Key, "RimeReleaseBuild", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(attr.Value, "true", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+    internal static string FormatWhatsNewTitle(Version? version, bool isReleaseBuild)
+    {
+        if (!isReleaseBuild || version is null || version.Major <= 0) return "新版亮点 · 开发预览";
+        return $"新版亮点 · v{version.Major}.{Math.Max(0, version.Minor)}.{Math.Max(0, version.Build)}";
+    }
     public async Task<GitHubRelease> CheckAsync(CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

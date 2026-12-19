@@ -192,6 +192,7 @@ namespace RimePPT
             StartupDiagnostics.Mark("settings.load.end");
             if (AppSettings.IsFreshInstallation)
             {
+                SettingsWindow.MarkInitialHighlights();
                 AppSettings.Instance.Persist();
             }
             _toolbarSettingsSnapshot = ToolbarSettingsSignature();
@@ -700,7 +701,7 @@ namespace RimePPT
         private static string ToolbarSettingsSignature()
         {
             var s = AppSettings.Instance;
-            return $"{s.Theme}|{s.ToolbarBackgroundOpacity}|{s.ShowToolbarText}|{s.EdgeMargin}|{string.Join(',', s.GetEnabledToolbarLayouts())}|{string.Join(';', Enum.GetValues<ToolbarLayout>().Select(x => $"{x}:{string.Join(',', s.GetToolbarCommands(x))}:{ToolbarWindow.ExtrasSignature(x)}"))}";
+            return $"{s.Theme}|{s.EffectiveToolbarMaterial}|{s.ToolbarBackgroundOpacity}|{s.ToolbarMaterialIntensity}|{s.ShowToolbarText}|{s.EdgeMargin}|{string.Join(',', s.GetEnabledToolbarLayouts())}|{string.Join(';', Enum.GetValues<ToolbarLayout>().Select(x => $"{x}:{string.Join(',', s.GetToolbarCommands(x))}:{ToolbarWindow.ExtrasSignature(x)}"))}";
         }
         private void QueueSettingsRefresh()
         {
@@ -729,8 +730,10 @@ namespace RimePPT
                             foreach (var toolbar in ActiveToolbars) toolbar.UpdateInteractionControls();
                             WhiteboardWindow.RefreshToolbarState();
                         }
+                        bool materialTransition = AppSettings.Instance.ToolbarMaterialTransitionEnabled &&
+                            ActiveToolbars.Any(t => t.ActiveMaterial != AppSettings.Instance.EffectiveToolbarMaterial);
+                        RebuildToolbars(materialTransition);
                         foreach (var toolbar in ActiveToolbars) toolbar.ApplySettings();
-                        RebuildToolbars();
                         if (_presenting is null) PreparePresentationToolbars();
                     }
                     if (_backend is not null && _presenting is not null && !WhiteboardWindow.IsOpen)
@@ -1181,7 +1184,7 @@ namespace RimePPT
         /// 布局集合未变化时直接返回，避免主题/笔色等无关设置变更引起浮窗闪烁。
         /// 只重建工具条，不动批注层；批注态在新按钮上恢复选中与置顶。
         /// </summary>
-        private void RebuildToolbars()
+        private void RebuildToolbars(bool rebuildOnMaterialChange = false)
         {
             if (WhiteboardWindow.IsOpen) return;
             if (_presenting is null || _showArea is null)
@@ -1193,7 +1196,8 @@ namespace RimePPT
             var target = settings.GetEnabledToolbarLayouts().Where(x => settings.GetToolbarCommands(x).Count > 0 || settings.QuickLaunchEntries.Any(e => e.IsPinned(x))).ToArray();
             var replaced = ActiveToolbars.Where(t => !target.Contains(t.Layout) ||
                 !t.OrderedCommands.SequenceEqual(settings.GetToolbarCommands(t.Layout)) ||
-                t.ExtraConfiguration != ToolbarWindow.ExtrasSignature(t.Layout)).ToArray();
+                t.ExtraConfiguration != ToolbarWindow.ExtrasSignature(t.Layout) ||
+                (rebuildOnMaterialChange && t.ActiveMaterial != settings.EffectiveToolbarMaterial)).ToArray();
             var added = target.Where(x => !ActiveToolbars.Any(t => t.Layout == x && !replaced.Contains(t))).ToArray();
             if (replaced.Length == 0 && added.Length == 0) return;
             foreach (var toolbar in ActiveToolbars.Except(replaced)) toolbar.RestoreOnLayoutChange();
@@ -1220,6 +1224,7 @@ namespace RimePPT
             {
                 ShowPenChevron();
             }
+            SyncPresentationControls();
             SyncAnnotationChecks();
             RaiseCompanions();
             _ = GuideAfterEntranceAsync(ShowToolbarsInOrderAsync(entering, _showArea), resumeGuide);
@@ -1231,8 +1236,7 @@ namespace RimePPT
         {
             try
             {
-                File.AppendAllText(
-                    Path.Combine(Path.GetTempPath(), "rimeppt_app.log"),
+                AppLog.Write("Application",
                     $"{DateTime.Now:HH:mm:ss.fff} [pid{Environment.ProcessId}] {message}\r\n");
             }
             catch

@@ -38,6 +38,7 @@ namespace RimePPT.Windows
             new("智能图形整理", "ink", new[]{"图形","智能"}),
             new("课堂板书回顾", "ink", new[]{"板书","回顾"}),
             new("开机自启", "appearance", new[]{"启动","开机"}),
+            new("意见反馈", "feedback", new[]{"反馈","建议","问题","日志","诊断"}),
             new("自动检查更新", "updates", new[]{"更新","检查"}),
             new("GitHub 更新", "updates", new[]{"GitHub","版本"}),
             new("调试模式", "debug", new[]{"调试","实验"}),
@@ -49,8 +50,6 @@ namespace RimePPT.Windows
         private bool _settingsRefreshQueued;
         private bool _savingInkAnimation;
         private bool? _animationOptionsForNext;
-        private readonly DispatcherTimer _connectionTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-        private bool _refreshingConnection;
         private bool _closed;
         private bool _deferredInitialized;
         private StoreUpdateService? _storeUpdates;
@@ -85,7 +84,7 @@ namespace RimePPT.Windows
             StartupDiagnostics.Mark("settings.editors.ready");
             // XAML 中的命名设置控件保留实例与事件，只更换原生导航容器。
             StartupDiagnostics.Mark("settings.section-host.begin");
-            foreach (var page in new[] { AppearancePage, InkPage, ToolbarPage, ClassWidgetsPage, OfficePage, StoreUpdatePage, DebugPage, AboutPage })
+            foreach (var page in new[] { AppearancePage, InkPage, ToolbarPage, FeedbackPage, OfficePage, StoreUpdatePage, DebugPage, AboutPage })
             {
                 PageHost.Children.Remove(page);
                 page.Visibility = Visibility.Visible;
@@ -114,6 +113,7 @@ namespace RimePPT.Windows
             {
                 ApplyTitleBarButtonsTheme();
                 UpdateDevLogo();
+                RefreshWhatsNewTheme();
             };
             ApplyTitleBarButtonsTheme();
 
@@ -141,22 +141,20 @@ namespace RimePPT.Windows
                         VersionText.Text = "版本 " + GitHubUpdateService.InstalledVersion;
                         InitializeStoreUpdates();
                         InitializeGitHubUpdates();
+                        ShowHighlights(false);
                     }
                     catch (Exception ex) { CrashReporter.Report(ex, "settings-deferred-init"); }
                     finally { _suppress = previous; StartupDiagnostics.Mark("settings.optional.end"); }
                 });
             };
-            ClassWidgetsDataPath.Text = ClassWidgetsCourseReader.DataPath;
-            _connectionTimer.Tick += OnConnectionTick;
-            _connectionTimer.Start();
 
             Closed += (_, _) =>
             {
                 _closed = true;
+                feedbackLifetime.Cancel();
+                CloseHighlights();
                 _storeCancellation?.Cancel();
                 _githubCancellation?.Cancel();
-                _connectionTimer.Stop();
-                _connectionTimer.Tick -= OnConnectionTick;
                 // 由本窗口启动的预览随窗口关闭自动结束，避免浮窗残留
                 if (_previewing)
                 {
@@ -233,6 +231,7 @@ namespace RimePPT.Windows
                     int backend = (int)AppSettings.Instance.InkBackend;
                     if (BackendCombo.SelectedIndex != backend) BackendCombo.SelectedIndex = backend;
                     LoadInkAnimationValues();
+                    SyncToolbarMaterialControls();
                     if (WindowRoot.RequestedTheme != App.ToolbarTheme) WindowRoot.RequestedTheme = App.ToolbarTheme;
                     string description = App.InkBackendStatus + "。原生墨迹由 PowerPoint 管理；自研模式支持多指、尺寸调节和逐页撤销。";
                     if (BackendRow.Description != description) BackendRow.Description = description;
@@ -254,7 +253,7 @@ namespace RimePPT.Windows
             SectionHeader.Width = contentWidth;
             SectionHeader.HorizontalAlignment = HorizontalAlignment.Center;
             SectionHeader.Margin = new Thickness(0, 28, 0, 24);
-            foreach (var section in new[] { AppearancePage, InkPage, ToolbarPage, ClassWidgetsPage, OfficePage, StoreUpdatePage, DebugPage, AboutPage })
+            foreach (var section in new[] { AppearancePage, InkPage, ToolbarPage, FeedbackPage, OfficePage, StoreUpdatePage, DebugPage, AboutPage })
             {
                 section.Padding = new Thickness(0, 0, 0, 32);
                 if (section.Content is FrameworkElement content)
@@ -262,6 +261,7 @@ namespace RimePPT.Windows
             }
             AppTitleBar.Padding = new Thickness(16, 0, Math.Max(144, AppWindow.TitleBar.RightInset / scale), 0);
             UpdatePickerBounds();
+            UpdateWhatsNewBounds();
             void Walk(DependencyObject node)
             {
                 if (node is Grid grid && grid.ColumnDefinitions.Count == 2 && grid.Children.Count > 1 && grid.Children[0] is StackPanel)
@@ -289,6 +289,7 @@ namespace RimePPT.Windows
             LoadInkAnimationValues();
             WindowRoot.RequestedTheme = App.ToolbarTheme;
             ToolbarOpacitySlider.Value = settings.ToolbarBackgroundOpacity;
+            SyncToolbarMaterialControls();
             ToolInteractionCombo.SelectedIndex = settings.UseSelectionArrow ? 1 : 0;
             ThemeCombo.SelectedIndex = settings.Theme switch
             {
@@ -325,12 +326,12 @@ namespace RimePPT.Windows
             if (args.SelectedItemContainer.Tag is not string tag) return;
             CloseEnlarged();
             ClosePicker();
-            if (tag is "classwidgets" or "office") ThirdPartyConnectionsNav.IsExpanded = true;
-            PageTitle.Text = tag switch { "ink" => "笔迹", "toolbar" => "工具栏", "classwidgets" => "ClassWidgets 2", "office" => "Office COM", "updates" => "更新", "debug" => "调试", "about" => "关于", _ => "外观" };
+            if (tag == "office") ThirdPartyConnectionsNav.IsExpanded = true;
+            PageTitle.Text = tag switch { "ink" => "笔迹", "toolbar" => "工具栏", "feedback" => "意见反馈", "office" => "Office COM", "updates" => "更新", "debug" => "调试", "about" => "关于", _ => "外观" };
             PageDescription.Text = tag switch
             {
                 "ink" => "调整书写、智能图形、板书导出与翻页动画。",
-                "classwidgets" => "查看课表插件的连接状态与当前课程。",
+                "feedback" => "报告问题、分享建议或导出诊断日志。",
                 "office" => "查看和管理 PowerPoint 的放映事件加载项。",
                 "updates" => "查看 Microsoft Store 更新与发布状态。",
                 "toolbar" => "选择浮动工具栏的位置、布局与常用操作。",
@@ -338,8 +339,8 @@ namespace RimePPT.Windows
                 "about" => "了解 RimePPT、开发者与软件技术。",
                 _ => "选择书写模式，调整主题与启动行为。"
             };
-            NavigateSection(tag switch { "ink" => InkPage, "toolbar" => ToolbarPage, "classwidgets" => ClassWidgetsPage, "office" => OfficePage, "updates" => StoreUpdatePage, "debug" => DebugPage, "about" => AboutPage, _ => AppearancePage }, true);
-            if (tag == "classwidgets") OnRefreshClassWidgets(this, new RoutedEventArgs());
+            NavigateSection(tag switch { "ink" => InkPage, "toolbar" => ToolbarPage, "feedback" => FeedbackPage, "office" => OfficePage, "updates" => StoreUpdatePage, "debug" => DebugPage, "about" => AboutPage, _ => AppearancePage }, true);
+            if (tag == "feedback" && FeedbackBody.Children.Count == 0) FeedbackHome();
             if (tag == "office") OnRefreshOfficeAddin(this, new RoutedEventArgs());
             if (tag == "debug") ShowDeveloperNotice();
             AdaptLayout();
@@ -501,37 +502,6 @@ namespace RimePPT.Windows
         }
 
         private async void OnExportBoard(object sender, RoutedEventArgs e) => await App.ExportBoardAsync(this);
-
-        private void OnConnectionTick(object? sender, object e)
-        {
-            if (ContentFrame.Content is Page page && ReferenceEquals(page.Content, ClassWidgetsPage))
-                OnRefreshClassWidgets(this, new RoutedEventArgs());
-        }
-
-        private async void OnRefreshClassWidgets(object sender, RoutedEventArgs e)
-        {
-            if (_closed || _refreshingConnection) return;
-            _refreshingConnection = true;
-            try
-            {
-                var status = await System.Threading.Tasks.Task.Run(() => ClassWidgetsCourseReader.ReadStatus());
-                if (_closed) return;
-                ClassWidgetsHostStatus.Text = status.Host;
-                ClassWidgetsPluginStatus.Text = status.Plugin;
-                ClassWidgetsSubject.Text = status.Course;
-                ClassWidgetsHeartbeat.Text = status.Updated?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—";
-                ClassWidgetsInfo.Severity = status.Connected ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-                ClassWidgetsInfo.Title = status.Connected ? "课表联动可正常使用" : "尚未建立有效连接";
-                ClassWidgetsInfo.Message = status.Detail;
-                ClassWidgetsInfo.IsOpen = true;
-            }
-            catch (Exception ex)
-            {
-                CrashReporter.Report(ex, "classwidgets-status");
-                if (!_closed) { ClassWidgetsInfo.Severity = InfoBarSeverity.Error; ClassWidgetsInfo.Title = "无法读取连接状态"; ClassWidgetsInfo.Message = "请检查共享数据文件的读取权限。"; }
-            }
-            finally { _refreshingConnection = false; }
-        }
 
         private void InitializeStoreUpdates()
         {
@@ -746,6 +716,56 @@ namespace RimePPT.Windows
             catch (Exception ex) { CrashReporter.Report(ex, $"ink-animation-duration: value={args.NewValue}"); }
         }
 
+        private void SyncToolbarMaterialControls()
+        {
+            var settings = AppSettings.Instance;
+            bool experimentActive = settings.DeveloperModeEnabled && settings.ToolbarMaterialExperimentEnabled;
+            bool usesSystemMaterial = experimentActive && settings.EffectiveToolbarMaterial != ToolbarMaterial.Solid;
+            ToolbarMaterialRow.Visibility = experimentActive ? Visibility.Visible : Visibility.Collapsed;
+            ToolbarMaterialTransitionRow.Visibility = experimentActive ? Visibility.Visible : Visibility.Collapsed;
+            ToolbarMaterialIntensityRow.Visibility = usesSystemMaterial ? Visibility.Visible : Visibility.Collapsed;
+            int materialIndex = (int)settings.ToolbarMaterial;
+            if (ToolbarMaterialCombo.SelectedIndex != materialIndex) ToolbarMaterialCombo.SelectedIndex = materialIndex;
+            if (Math.Abs(ToolbarMaterialIntensitySlider.Value - settings.ToolbarMaterialIntensity) > 0.1)
+                ToolbarMaterialIntensitySlider.Value = settings.ToolbarMaterialIntensity;
+            if (ToolbarMaterialTransitionToggle.IsOn != settings.ToolbarMaterialTransitionEnabled)
+                ToolbarMaterialTransitionToggle.IsOn = settings.ToolbarMaterialTransitionEnabled;
+            if (ToolbarMaterialExperimentToggle.IsOn != settings.ToolbarMaterialExperimentEnabled)
+                ToolbarMaterialExperimentToggle.IsOn = settings.ToolbarMaterialExperimentEnabled;
+            ToolbarOpacitySlider.IsEnabled = true;
+            ToolbarOpacityRow.Description = usesSystemMaterial ? "调整系统材质的着色不透明度（拖动时实时生效）。" : "";
+        }
+
+        private void OnToolbarMaterialExperimentToggled(object sender, RoutedEventArgs e)
+        {
+            if (_suppress || ToolbarMaterialExperimentToggle is null) return;
+            AppSettings.Instance.ToolbarMaterialExperimentEnabled = ToolbarMaterialExperimentToggle.IsOn;
+            SyncToolbarMaterialControls();
+            AppSettings.Instance.Save();
+        }
+
+        private void OnToolbarMaterialChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppress || ToolbarMaterialCombo is null || ToolbarMaterialCombo.SelectedIndex < 0) return;
+            AppSettings.Instance.ToolbarMaterial = (ToolbarMaterial)ToolbarMaterialCombo.SelectedIndex;
+            SyncToolbarMaterialControls();
+            AppSettings.Instance.Save();
+        }
+
+        private void OnToolbarMaterialIntensityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            if (_suppress || ToolbarMaterialIntensitySlider is null) return;
+            AppSettings.Instance.ToolbarMaterialIntensity = (int)e.NewValue;
+            AppSettings.Instance.Save();
+        }
+
+        private void OnToolbarMaterialTransitionToggled(object sender, RoutedEventArgs e)
+        {
+            if (_suppress || ToolbarMaterialTransitionToggle is null) return;
+            AppSettings.Instance.ToolbarMaterialTransitionEnabled = ToolbarMaterialTransitionToggle.IsOn;
+            AppSettings.Instance.Save();
+        }
+
         private void OnToolbarOpacityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
             if (_suppress || ToolbarOpacitySlider is null) return;
@@ -898,7 +918,7 @@ namespace RimePPT.Windows
         {
             bool reset = App.ResetToolbarOnboarding();
             OnboardingResetInfo.Severity = reset ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-            OnboardingResetInfo.Title = reset ? "全部科目引导记录已重置" : "无法重置引导会话";
+            OnboardingResetInfo.Title = reset ? "引导记录已重置" : "无法重置引导会话";
             OnboardingResetInfo.Message = reset
                 ? (App.ActiveToolbars.Count > 0 ? "正在从第一个工具栏按钮重新开始引导。" : "下次工具栏出现时开始引导，也可以在下方启动模拟放映。")
                 : "无法保存引导记录，请检查本地数据目录的写入权限后重试。";

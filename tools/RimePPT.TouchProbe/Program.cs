@@ -11,7 +11,7 @@ namespace RimePPT.TouchProbe;
 internal static class Program
 {
     private static readonly List<object> Results = new();
-    private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "rimeppt_ink.jsonl");
+    private static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RimePPT", "Logs", DateTime.Now.ToString("yyyy-MM-dd"), "InkEvents.jsonl");
     private static int _logOffset;
     private static int _pid;
     private static uint _tapId = 0;
@@ -407,7 +407,7 @@ internal static class Program
         WaitGone(title);
         string expected = delete ? "Delete" : load ? "Secondary" : "Primary";
         var watch = Stopwatch.StartNew();
-        var log = Path.Combine(Path.GetTempPath(), "rimeppt_app.log");
+        var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RimePPT", "Logs", DateTime.Now.ToString("yyyy-MM-dd"), "Application.log");
         while (!File.ReadAllText(log).Contains($"[pid{_pid}] prompt preview result: {expected}"))
         { if (watch.ElapsedMilliseconds > 5000) throw new Exception("Dialog response mapping failed"); Thread.Sleep(100); }
         Results.Add(new { test = "native-dialog-" + (load ? "load" : "save"), response = expected, status = "passed" });

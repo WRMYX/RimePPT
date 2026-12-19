@@ -10,8 +10,7 @@ namespace RimePPT.Core.Ink;
 public sealed class InkDiagnostics
 {
     public static bool Enabled { get; } = Environment.GetEnvironmentVariable("RIMEPPT_INK_DIAGNOSTICS") == "1";
-    public static string LogPath => Path.Combine(Path.GetTempPath(), "rimeppt_ink.jsonl");
-    private static readonly object LogLock = new();
+    public static string LogPath => AppLog.FilePath("InkEvents");
     private long _started, _inputTicks, _drawTicks, _allocated;
     private int _samples, _draws;
     private InkDevice _device;
@@ -46,6 +45,6 @@ public sealed class InkDiagnostics
     {
         if (!Enabled) return;
         string line = JsonSerializer.Serialize(record);
-        _ = Task.Run(() => { lock (LogLock) { try { File.AppendAllText(LogPath, line + Environment.NewLine); } catch { } } });
+        AppLog.Write("InkEvents", line + Environment.NewLine);
     }
 }

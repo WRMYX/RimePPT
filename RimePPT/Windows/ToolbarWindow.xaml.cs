@@ -57,6 +57,11 @@ namespace RimePPT.Windows
         private ToolbarWindow[]? _collapseGroup;
         private bool _restoreCompanions;
         private readonly Border _backgroundLayer;
+        private readonly TransparentBackdrop _transparentBackdrop = new();
+        private ToolbarMaterialBackdrop? _materialBackdrop;
+        private bool _usingSystemMaterial;
+        private bool _materialSuspendedForHistory;
+        internal ToolbarMaterial ActiveMaterial { get; private set; } = ToolbarMaterial.Solid;
         // Card content grid: background, transient animation cards, then the buttons.
         private readonly Grid _cardHost = new();
         private readonly Canvas _historyCards = new() { IsHitTestVisible = false };
@@ -115,7 +120,7 @@ namespace RimePPT.Windows
         {
             _layout = layout;
             InitializeComponent();
-            new TransparentBackdrop().Attach(this);
+            _transparentBackdrop.Attach(this);
             BuildContent(commands);
 
             if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -701,7 +706,55 @@ namespace RimePPT.Windows
         {
             RootGrid.RequestedTheme = _theme;
             HostCard().BorderThickness = new Thickness(0);
-            _backgroundLayer.Opacity = AppSettings.Instance.ToolbarBackgroundOpacity / 100d;
+            ApplyMaterial(_materialSuspendedForHistory);
+        }
+
+        private void ApplyMaterial(bool suspendForHistory = false)
+        {
+            var settings = AppSettings.Instance;
+            var desired = suspendForHistory ? ToolbarMaterial.Solid : settings.EffectiveToolbarMaterial;
+            bool useMaterial = desired != ToolbarMaterial.Solid && ToolbarMaterialBackdrop.IsSupported(desired);
+            bool changed = _usingSystemMaterial != useMaterial;
+            if (useMaterial)
+            {
+                try
+                {
+                    if (_materialBackdrop is null || _materialBackdrop.Material != desired)
+                    {
+                        _materialBackdrop = new ToolbarMaterialBackdrop(
+                            desired, _theme, RootGrid.ActualTheme,
+                            settings.ToolbarBackgroundOpacity, settings.ToolbarMaterialIntensity);
+                        SystemBackdrop = _materialBackdrop;
+                    }
+                    else if (!ReferenceEquals(SystemBackdrop, _materialBackdrop))
+                    {
+                        SystemBackdrop = _materialBackdrop;
+                    }
+                    _materialBackdrop.UpdateAppearance(
+                        _theme, RootGrid.ActualTheme,
+                        settings.ToolbarBackgroundOpacity, settings.ToolbarMaterialIntensity);
+                    _usingSystemMaterial = true;
+                }
+                catch (Exception ex)
+                {
+                    CrashReporter.Report(ex, "toolbar-material");
+                    useMaterial = false;
+                }
+            }
+
+            if (!useMaterial)
+            {
+                _usingSystemMaterial = false;
+                if (!ReferenceEquals(SystemBackdrop, _transparentBackdrop))
+                {
+                    SystemBackdrop = _transparentBackdrop;
+                }
+                if (!suspendForHistory) _materialBackdrop = null;
+            }
+
+            if (!suspendForHistory) ActiveMaterial = desired;
+            _backgroundLayer.Opacity = _usingSystemMaterial ? 0 : settings.ToolbarBackgroundOpacity / 100d;
+            if (changed && !suspendForHistory) RefreshGroupMask();
         }
 
         private void UpdatePlacement()

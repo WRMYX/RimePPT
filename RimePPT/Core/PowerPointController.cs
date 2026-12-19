@@ -39,12 +39,7 @@ namespace RimePPT.Core
         private System.IO.MemoryMappedFiles.MemoryMappedFile? _officeState;
         private long _officeSequence;
         private volatile bool _comReady;
-        private sealed record DocumentSnapshot(int ProcessId, string Path, string Name, int Count, int Slide, bool Active);
-        private sealed record CachedDocuments(List<DocumentSnapshot> Items, long UpdatedAt);
-        // COM identities are only created/accessed on the owning STA. UI consumers read snapshots under the lock.
-        private readonly Dictionary<object, CachedDocuments> _documents = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, long> _diagnosticTimes = new();
-        private volatile bool _scanDocuments = true;
         internal long SessionVersion { get { lock (_sessionGate) return _sessionId; } }
         internal string ConnectionState => !IsPresenting ? "Idle" : _comReady ? "Ready" : "ComEnriching";
 
@@ -80,13 +75,33 @@ namespace RimePPT.Core
 
         public Task<string> GetOfficeAddinStatusAsync() => RunOnComThread(() =>
         {
-            if (_ppt is null) return "尚未连接 PowerPoint；请打开 PowerPoint 后刷新。";
+            object? target = _ppt;
+            bool transient = false;
+            if (target is null)
+            {
+                if (!HasProcess("POWERPNT")) return "尚未连接 PowerPoint；请打开 PowerPoint 后刷新。";
+                var candidates = GetRunningPowerPointCandidates(preferActiveObject: true);
+                if (candidates.Count == 0) return "尚未连接 PowerPoint；请打开 PowerPoint 后刷新。";
+                target = candidates[0];
+                for (int i = 1; i < candidates.Count; i++) ReleaseCom(candidates[i]);
+                transient = true;
+            }
             try
             {
-                dynamic addin = ((dynamic)_ppt).COMAddIns.Item("RimePPT.PowerPointAddin");
+                dynamic addin = ((dynamic)target).COMAddIns.Item("RimePPT.PowerPointAddin");
                 return (bool)addin.Connect ? "PowerPoint 已加载并连接 RimePPT 加载项。" : "PowerPoint 已识别加载项，但当前未连接；请检查 COM 加载项是否勾选。";
             }
             catch (COMException) { return "PowerPoint 尚未识别加载项，或当前忙碌；注册后请重新打开 PowerPoint。"; }
+            finally
+            {
+                if (transient)
+                {
+                    ReleaseCom(target);
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                }
+            }
         });
 
         public void Start()
@@ -110,7 +125,6 @@ namespace RimePPT.Core
             _windowWatcher.WindowHidden += OnSlideShowWindowHidden;
             _windowWatcher.ProgramChanged += () =>
             {
-                _scanDocuments = true;
                 try { _officeWake?.Set(); } catch (ObjectDisposedException) { }
             };
             _windowWatcher.Start();
@@ -126,19 +140,6 @@ namespace RimePPT.Core
                 _showPath = null;
                 _currentSlide = 1;
                 _slideCount = 0;
-                GetWindowThreadProcessId(window, out uint pid);
-                var documents = new List<DocumentSnapshot>();
-                foreach (var cached in _documents.Values)
-                    if (Stopwatch.GetElapsedTime(cached.UpdatedAt) < TimeSpan.FromSeconds(10))
-                        documents.AddRange(cached.Items.FindAll(d => d.ProcessId == 0 || d.ProcessId == (int)pid));
-                if (documents.Count > 0)
-                {
-                    var title = new System.Text.StringBuilder(512);
-                    GetWindowText(window, title, title.Capacity);
-                    var matches = documents.FindAll(d => title.ToString().Contains(Path.GetFileNameWithoutExtension(d.Name), StringComparison.OrdinalIgnoreCase));
-                    var document = matches.Count == 1 ? matches[0] : null;
-                    if (document is not null) { _showPath = document.Path; _slideCount = document.Count; _currentSlide = document.Slide; }
-                }
                 _comReady = false;
                 _isPresenting = _wasPresenting = true;
                 _lastSlide = -1;
@@ -373,7 +374,7 @@ namespace RimePPT.Core
                 _running = false; while (_work.TryDequeue(out var pending)) pending();
                 var wake = _officeWake; _officeWake = null; wake?.Dispose();
                 _officeState?.Dispose(); _officeState = null;
-                _ppt = null;
+                DetachCom(collect: true);
             }
         }
 
@@ -383,8 +384,7 @@ namespace RimePPT.Core
         {
             try
             {
-                File.AppendAllText(
-                    Path.Combine(Path.GetTempPath(), "rimeppt_com.log"),
+                AppLog.Write("PowerPoint",
                     $"{DateTime.Now:HH:mm:ss.fff} {message}\r\n");
             }
             catch
@@ -393,10 +393,86 @@ namespace RimePPT.Core
             }
         }
 
+        private static void ReleaseCom(object? obj)
+        {
+            if (obj is null) return;
+            try
+            {
+                if (Marshal.IsComObject(obj)) Marshal.FinalReleaseComObject(obj);
+            }
+            catch { }
+        }
+
+        private void DetachCom(bool collect = true)
+        {
+            var current = _ppt;
+            _ppt = null;
+            ReleaseCom(current);
+            if (collect)
+            {
+                // Release transient dynamic COM wrappers so PowerPoint exits cleanly and removes ~$ lock files.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+        }
+
+        private static bool HasProcess(string name)
+        {
+            try
+            {
+                var list = Process.GetProcessesByName(name);
+                bool any = list.Length > 0;
+                foreach (var p in list) p.Dispose();
+                return any;
+            }
+            catch { return false; }
+        }
+
+        private static bool HasAnyVisiblePowerPointSlideShowWindow()
+        {
+            bool found = false;
+            try
+            {
+                EnumWindows((window, _) =>
+                {
+                    if (!PowerPointSlideShowWindowWatcher.IsPowerPointSlideShow(window)) return true;
+                    found = true;
+                    return false;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return found;
+        }
+
         private void Poll()
         {
             long session; lock (_sessionGate) session = _sessionId;
             long pollStarted = Stopwatch.GetTimestamp();
+
+            // PowerPoint: never attach or hold COM references when no slideshow is active,
+            // otherwise POWERPNT.EXE stays alive in background and keeps ~$ temporary lock files.
+            if (_windowWatcher is not null)
+            {
+                bool showActive = _isPresenting || _wasPresenting || HasAnyVisiblePowerPointSlideShowWindow();
+                if (!showActive)
+                {
+                    if (_ppt is not null) DetachCom(collect: true);
+                    return;
+                }
+            }
+            else
+            {
+                // WPS path (no screenClass watcher): only probe when wpp is running, and avoid holding COM while idle.
+                if (!HasProcess("wpp"))
+                {
+                    if (_ppt is not null) DetachCom(collect: true);
+                    if (_wasPresenting) EndShow(SlideEndedReason.PresentationClosed, session);
+                    return;
+                }
+                if (!_isPresenting && !_wasPresenting && (++_tick % 4 != 0)) return;
+            }
+
             if (_ppt is null && !TryConnect())
             {
                 return;
@@ -411,18 +487,6 @@ namespace RimePPT.Core
             {
                 dynamic ppt = _ppt!;
                 int showCount = ppt.SlideShowWindows.Count;
-                if (showCount == 0 && (_scanDocuments || _tick % RescanIntervalPolls == 0))
-                {
-                    _scanDocuments = false;
-                    RefreshDocuments(_ppt!);
-                    foreach (var candidate in GetRunningPowerPointCandidates())
-                    {
-                        if (!ReferenceEquals(candidate, _ppt)) RefreshDocuments(candidate);
-                    }
-                    lock (_sessionGate)
-                        foreach (var key in new List<object>(_documents.Keys))
-                            if (Stopwatch.GetElapsedTime(_documents[key].UpdatedAt) > TimeSpan.FromMinutes(1)) _documents.Remove(key);
-                }
 
                 if (showCount == 0)
                 {
@@ -434,6 +498,7 @@ namespace RimePPT.Core
                         object? presenting = FindPresentingCandidate();
                         if (presenting is not null && !ReferenceEquals(presenting, _ppt))
                         {
+                            ReleaseCom(_ppt);
                             _ppt = presenting;
                             ppt = presenting;
                             showCount = ppt.SlideShowWindows.Count;
@@ -450,7 +515,11 @@ namespace RimePPT.Core
                     if (!TrySelectShow(_ppt!, out var selectedShow))
                     {
                         var candidate = FindPresentingCandidate();
-                        if (candidate is not null) _ppt = candidate;
+                        if (candidate is not null && !ReferenceEquals(candidate, _ppt))
+                        {
+                            ReleaseCom(_ppt);
+                            _ppt = candidate;
+                        }
                         return;
                     }
                     dynamic show = selectedShow!;
@@ -483,7 +552,7 @@ namespace RimePPT.Core
                     {
                         if (session != _sessionId) return;
                         if (_isPresenting && _hwnd != IntPtr.Zero && hwnd != IntPtr.Zero && _hwnd != hwnd)
-                        { _scanDocuments = true; return; }
+                        { return; }
                         started = !_wasPresenting;
                         changed = slide != _lastSlide || !_comReady || count != _slideCount;
                         if (started) ++_sessionId;
@@ -503,13 +572,18 @@ namespace RimePPT.Core
                 {
                     Log("show ended (count=0)");
                     EndShow(SlideEndedReason.UserExit, session);
+                    DetachCom(collect: true);
+                }
+                else if (!_wasPresenting && !_isPresenting)
+                {
+                    DetachCom(collect: true);
                 }
             }
             catch (COMException ce)
             {
                 bool busy = ce.HResult == unchecked((int)0x80010001) || ce.HResult == unchecked((int)0x8001010A);
                 LogStageFailure("poll-com", ce);
-                if (!busy) _ppt = null;
+                if (!busy) DetachCom(collect: true);
                 if (!busy && _wasPresenting && !HasVisibleShowWindow()) EndShow(SlideEndedReason.PresentationClosed, session);
             }
             catch (Exception ex)
@@ -531,59 +605,6 @@ namespace RimePPT.Core
             PresentationDiagnostics.Record(stage, $"{exception.GetType().Name}: 0x{exception.HResult:X8}; {exception.Message}");
         }
 
-        private void RefreshDocuments(object application)
-        {
-            try
-            {
-                dynamic ppt = application;
-                string active = "";
-                try { active = (string)ppt.ActivePresentation.FullName; } catch (Exception) { }
-                var documents = new List<DocumentSnapshot>();
-                int count = (int)ppt.Presentations.Count;
-                for (int i = 1; i <= count; i++)
-                {
-                    dynamic presentation = ppt.Presentations(i);
-                    string path = (string)presentation.FullName;
-                    int slides = (int)presentation.Slides.Count;
-                    int slide = 1;
-                    try { if (path == active) slide = (int)ppt.ActiveWindow.View.Slide.SlideIndex; } catch (Exception) { }
-                    string name = (string)presentation.Name;
-                    documents.Add(new(FindDocumentProcessId(name), path, name, slides, slide, path == active));
-                }
-                lock (_sessionGate) _documents[application] = new(documents, Stopwatch.GetTimestamp());
-            }
-            catch (Exception ex) { LogStageFailure("document-preparation", ex); }
-        }
-
-        private static int FindDocumentProcessId(string name)
-        {
-            // Window matching is optional metadata. Never query Application.HWND: some Office builds do not expose it.
-            if (string.IsNullOrWhiteSpace(name)) return 0;
-            var matches = new HashSet<int>();
-            try
-            {
-                string stem = Path.GetFileNameWithoutExtension(name);
-                EnumWindows((window, _) =>
-                {
-                    if (!IsWindowVisible(window)) return true;
-                    var kind = new System.Text.StringBuilder(64); GetClassName(window, kind, kind.Capacity);
-                    if (!kind.ToString().EndsWith("FrameClass", StringComparison.Ordinal)) return true;
-                    var title = new System.Text.StringBuilder(512); GetWindowText(window, title, title.Capacity);
-                    if (!title.ToString().Contains(stem, StringComparison.OrdinalIgnoreCase)) return true;
-                    GetWindowThreadProcessId(window, out uint pid);
-                    try
-                    {
-                        using var process = Process.GetProcessById((int)pid);
-                        if (process.ProcessName.Equals("POWERPNT", StringComparison.OrdinalIgnoreCase)) matches.Add((int)pid);
-                    }
-                    catch (ArgumentException) { }
-                    return true;
-                }, IntPtr.Zero);
-            }
-            catch { return 0; }
-            foreach (int pid in matches) if (matches.Count == 1) return pid;
-            return 0;
-        }
         private void EndShow(SlideEndedReason reason, long expectedSession)
         {
             lock (_sessionGate)
@@ -596,6 +617,7 @@ namespace RimePPT.Core
                 _hwnd = IntPtr.Zero;
                 _fastDetectionTimestamp = 0;
             }
+            try { _officeWake?.Set(); } catch (ObjectDisposedException) { }
             PresentationDiagnostics.Record("放映结束", reason.ToString());
             ShowEnded?.Invoke(this, reason);
         }
@@ -612,7 +634,6 @@ namespace RimePPT.Core
                 Thread.MemoryBarrier();
                 if (sequence != view.ReadInt64(0)) return;
                 _officeSequence = sequence;
-                _scanDocuments = true;
                 PresentationDiagnostics.Record("Office 加载项事件", $"kind={kind}; pid={pid}; UTC ticks={time}");
                 // The payload is only a wake-up hint. Window identity remains authoritative,
                 // so another PowerPoint instance cannot end the active session.
@@ -623,7 +644,6 @@ namespace RimePPT.Core
         {
             _windowWatcher?.Dispose(); _windowWatcher = null;
             _running = false;
-            lock (_sessionGate) _documents.Clear();
             try { _officeWake?.Set(); } catch (ObjectDisposedException) { }
             if (_threadId != 0) PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         }
@@ -633,7 +653,7 @@ namespace RimePPT.Core
             var candidates = GetRunningPowerPointCandidates(preferActiveObject: true);
             if (candidates.Count == 0)
             {
-                _ppt = null;
+                if (_ppt is not null) DetachCom(collect: true);
                 return false;
             }
             Log($"candidates: {candidates.Count}");
@@ -660,14 +680,18 @@ namespace RimePPT.Core
                 }
             }
 
+            foreach (var candidate in candidates)
+                if (!ReferenceEquals(candidate, best)) ReleaseCom(candidate);
+
+            if (_ppt is not null && !ReferenceEquals(_ppt, best)) ReleaseCom(_ppt);
             _ppt = best;
             try
             {
                 string stampPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RimePPT", "native-clear-validation.json");
                 NativeClearValidated = false;
-                if (File.Exists(stampPath))
+                if (File.Exists(stampPath) && _ppt is not null)
                 {
-                    string version = (string)((dynamic)_ppt!).Version + "|" + Convert.ToString(((dynamic)_ppt!).Build);
+                    string version = (string)((dynamic)_ppt).Version + "|" + Convert.ToString(((dynamic)_ppt).Build);
                     using var stamp = System.Text.Json.JsonDocument.Parse(File.ReadAllText(stampPath));
                     NativeClearValidated = stamp.RootElement.GetProperty("version").GetString() == version && stamp.RootElement.GetProperty("scope").GetString() == "current-page";
                 }
@@ -679,16 +703,28 @@ namespace RimePPT.Core
 
         private object? FindPresentingCandidate()
         {
-            foreach (var candidate in GetRunningPowerPointCandidates())
+            var candidates = GetRunningPowerPointCandidates();
+            object? matched = null;
+            foreach (var candidate in candidates)
             {
-                try
+                if (matched is null)
                 {
-                    if (TrySelectShow(candidate, out _)) return candidate;
+                    try
+                    {
+                        if (TrySelectShow(candidate, out var show))
+                        {
+                            ReleaseCom(show);
+                            matched = candidate;
+                            continue;
+                        }
+                    }
+                    catch (Exception ex) { LogStageFailure("select-show", ex); }
                 }
-                catch (Exception ex) { LogStageFailure("select-show", ex); }
+                if (!ReferenceEquals(candidate, matched) && !ReferenceEquals(candidate, _ppt))
+                    ReleaseCom(candidate);
             }
 
-            return null;
+            return matched;
         }
 
         private bool TrySelectShow(object application, out object? selected)
@@ -776,36 +812,58 @@ namespace RimePPT.Core
                 if (targetNames.Count == 0) return result;
                 if (preferActiveObject && result.Count > 0) return result;
 
-                GetRunningObjectTable(0, out IRunningObjectTable rot);
-                rot.EnumRunning(out IEnumMoniker enumMoniker);
-                CreateBindCtx(0, out IBindCtx bindCtx);
-
-                var monikers = new IMoniker[1];
-                while (enumMoniker.Next(1, monikers, IntPtr.Zero) == 0)
+                IRunningObjectTable? rot = null;
+                IEnumMoniker? enumMoniker = null;
+                IBindCtx? bindCtx = null;
+                try
                 {
-                    try
+                    GetRunningObjectTable(0, out rot);
+                    rot.EnumRunning(out enumMoniker);
+                    CreateBindCtx(0, out bindCtx);
+
+                    var monikers = new IMoniker[1];
+                    while (enumMoniker.Next(1, monikers, IntPtr.Zero) == 0)
                     {
-                        monikers[0].GetDisplayName(bindCtx, null, out string name);
-                        if (targetNames.Contains(name)
-                            && rot.GetObject(monikers[0], out object obj) == 0)
+                        try
                         {
-                            result.Add(obj);
+                            monikers[0].GetDisplayName(bindCtx, null, out string name);
+                            if (targetNames.Contains(name)
+                                && rot.GetObject(monikers[0], out object obj) == 0)
+                            {
+                                result.Add(obj);
+                            }
+                            else if (Array.IndexOf(_programIds, "PowerPoint.Application") >= 0
+                                && (name.EndsWith(".ppt", StringComparison.OrdinalIgnoreCase)
+                                    || name.EndsWith(".pptx", StringComparison.OrdinalIgnoreCase)
+                                    || name.EndsWith(".pptm", StringComparison.OrdinalIgnoreCase)
+                                    || name.EndsWith(".ppsx", StringComparison.OrdinalIgnoreCase))
+                                && rot.GetObject(monikers[0], out object document) == 0)
+                            {
+                                try
+                                {
+                                    object application = ((dynamic)document).Application;
+                                    string applicationName = (string)((dynamic)application).Name;
+                                    if (applicationName.Contains("PowerPoint", StringComparison.OrdinalIgnoreCase)) result.Add(application);
+                                    else ReleaseCom(application);
+                                }
+                                finally { ReleaseCom(document); }
+                            }
                         }
-                        else if (Array.IndexOf(_programIds, "PowerPoint.Application") >= 0
-                            && (name.EndsWith(".ppt", StringComparison.OrdinalIgnoreCase)
-                                || name.EndsWith(".pptx", StringComparison.OrdinalIgnoreCase)
-                                || name.EndsWith(".pptm", StringComparison.OrdinalIgnoreCase)
-                                || name.EndsWith(".ppsx", StringComparison.OrdinalIgnoreCase))
-                            && rot.GetObject(monikers[0], out object document) == 0)
+                        catch (Exception)
                         {
-                            object application = ((dynamic)document).Application;
-                            string applicationName = (string)((dynamic)application).Name;
-                            if (applicationName.Contains("PowerPoint", StringComparison.OrdinalIgnoreCase)) result.Add(application);
+                        }
+                        finally
+                        {
+                            ReleaseCom(monikers[0]);
+                            monikers[0] = null!;
                         }
                     }
-                    catch (Exception)
-                    {
-                    }
+                }
+                finally
+                {
+                    ReleaseCom(enumMoniker);
+                    ReleaseCom(bindCtx);
+                    ReleaseCom(rot);
                 }
             }
             catch (COMException)

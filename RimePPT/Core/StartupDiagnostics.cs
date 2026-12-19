@@ -36,8 +36,7 @@ internal static class StartupDiagnostics
     {
         try
         {
-            using var writer = new StreamWriter(Path.Combine(Path.GetTempPath(), "rimeppt_startup.log"), append: true);
-            while (Pending.TryDequeue(out var line)) writer.WriteLine(line);
+            while (Pending.TryDequeue(out var line)) AppLog.Write("Startup", line + Environment.NewLine);
         }
         catch
         {

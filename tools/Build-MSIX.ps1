@@ -4,9 +4,11 @@ param(
     [string]$Version = '',
     [string]$OutputDirectory = '',
     [switch]$Store,
-    [switch]$SlimSdk = $true
+    [switch]$SlimSdk = $true,
+    [switch]$ReleaseBuild
 )
 $ErrorActionPreference = 'Stop'
+$isReleaseBuild = $ReleaseBuild.IsPresent -or $Store.IsPresent -or ($PSBoundParameters.ContainsKey('Version') -and -not [string]::IsNullOrWhiteSpace($Version))
 $projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $Version) {
     [xml]$versionManifest = Get-Content (Join-Path $projectRoot 'RimePPT/Package.appxmanifest') -Raw
@@ -39,7 +41,7 @@ if (-not $PublishedDirectory) {
     $build = (Join-Path $stage 'build') + '\'
     # Build the self-contained desktop payload, then create its full-trust package
     # with MakeAppx; this avoids the SDK recipe task's dependency on Visual Studio.
-    & dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:OutputPath=$build" -p:WindowsPackageType=None -p:GenerateAppxPackageOnBuild=false -p:AppxPackageSigningEnabled=false --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -p:SkipPublishUpdater=true "-p:UseSlimSdk=$($SlimSdk.IsPresent.ToString().ToLowerInvariant())" -o $PublishedDirectory
+    & dotnet publish (Join-Path $projectRoot 'RimePPT\RimePPT.csproj') -c Release -r win-x64 -p:Platform=x64 "-p:Version=$Version" "-p:RimeReleaseBuild=$($isReleaseBuild.ToString().ToLowerInvariant())" "-p:OutputPath=$build" -p:WindowsPackageType=None -p:GenerateAppxPackageOnBuild=false -p:AppxPackageSigningEnabled=false --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -p:PublishSingleFile=false -p:SkipPublishUpdater=true "-p:UseSlimSdk=$($SlimSdk.IsPresent.ToString().ToLowerInvariant())" -o $PublishedDirectory
     if ($LASTEXITCODE -ne 0) { throw 'MSIX payload publish failed.' }
 }
 $PublishedDirectory = [IO.Path]::GetFullPath($PublishedDirectory)

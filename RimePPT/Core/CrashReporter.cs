@@ -8,7 +8,7 @@ namespace RimePPT.Core
 {
     /// <summary>
     /// 全局异常兜底：三级钩子（AppDomain / TaskScheduler / XAML Application），
-    /// 一律先写 %TEMP%\rimeppt_app.log（含 PID 与堆栈）再决定呈现方式——
+    /// 一律先写 应用日志（含 PID 与堆栈）再决定呈现方式——
     /// 致命异常用 Win32 MessageBox（不依赖 XAML，进程垂死时仍可显示），
     /// XAML 线程异常尝试 PromptWindow 错误卡（可继续运行），失败降级 MessageBox。
     /// </summary>
@@ -54,12 +54,9 @@ namespace RimePPT.Core
             {
                 lock (LogLock)
                 {
-                    using var writer = new StreamWriter(
-                        Path.Combine(Path.GetTempPath(), "rimeppt_app.log"),
-                        append: true,
-                        Encoding.UTF8);
-                    writer.Write($"{DateTime.Now:HH:mm:ss.fff} [pid{Environment.ProcessId}] {message}\r\n");
-                    writer.Flush();
+                    var line = $"{DateTime.Now:HH:mm:ss.fff} [pid{Environment.ProcessId}] {message}\r\n";
+                    if (message.StartsWith("FATAL", StringComparison.Ordinal) || message.StartsWith("XAML", StringComparison.Ordinal)) AppLog.Emergency(line);
+                    else AppLog.Write("Application", line);
                 }
             }
             catch
@@ -68,7 +65,7 @@ namespace RimePPT.Core
             }
         }
 
-        private static string LogPath => Path.Combine(Path.GetTempPath(), "rimeppt_app.log");
+        private static string LogPath => AppLog.FilePath("Application");
 
         // ———— 致命：Win32 原生弹窗（无 XAML 依赖） ————
 

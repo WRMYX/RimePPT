@@ -23,7 +23,7 @@ public sealed partial class ToolbarWindow
         if (_regionHooked) { RootGrid.LayoutUpdated -= OnGroupLayout; _regionHooked = false; }
         var list = IsBottom ? BottomList : SideList;
         _hasGroups = list.Items.OfType<Border>().Any(b => b.Visibility == Visibility.Visible && b.Tag is string key && ToolbarLayoutItem.IsGroup(key));
-        _needsRegion = _hasGroups || _historyCollapsed.Count > 0;
+        _needsRegion = _hasGroups || _historyCollapsed.Count > 0 || _usingSystemMaterial;
         if (_needsRegion)
         {
             RootGrid.LayoutUpdated += OnGroupLayout;

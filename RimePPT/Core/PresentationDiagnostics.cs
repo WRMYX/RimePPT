@@ -29,7 +29,7 @@ internal static class PresentationDiagnostics
         Directory.CreateDirectory(folder);
         string path = Path.Combine(folder, $"presentation-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
         using var writer = new StreamWriter(path, false, System.Text.Encoding.UTF8);
-        writer.WriteLine(Snapshot());
+        foreach (var line in Snapshot().Split('\n')) writer.WriteLine(AppLog.Redact(line));
         writer.WriteLine("\nDisplay adapters:");
         for (uint index = 0; index < 16; index++)
         {
@@ -47,11 +47,11 @@ internal static class PresentationDiagnostics
             }
             catch (System.Security.SecurityException) { writer.WriteLine("Driver registry unavailable"); }
         }
-        foreach (string name in new[] { "rimeppt_app.log", "rimeppt_com.log", "rimeppt_startup.log" })
+        foreach (string name in new[] { "Application", "PowerPoint", "Startup", "Ink" })
         {
             writer.WriteLine($"\n--- {name} ---");
-            try { writer.Write(File.ReadAllText(Path.Combine(Path.GetTempPath(), name))); }
-            catch (IOException ex) { writer.WriteLine(ex.Message); }
+            try { foreach (var line in File.ReadLines(AppLog.FilePath(name))) writer.WriteLine(AppLog.Redact(line)); }
+            catch (IOException ex) { writer.WriteLine(AppLog.Redact(ex.Message)); }
         }
         return path;
     }

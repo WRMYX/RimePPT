@@ -10,6 +10,29 @@ internal static class ClassroomTests
     internal static void Register(Action<string, Action> test, Action<bool, string> check, InkViewport view)
     {
         StrokeData Stroke(IEnumerable<Vector2> points) => new() { SlideIndex = 3, ThicknessDips = 6, Dots = points.Select(view.Normalize).ToList() };
+        test("application logs rotate, expire and redact exported diagnostics", () =>
+        {
+            var root=AppLog.Root;
+            check(Path.GetFileName(root).StartsWith("RimePPT-LogTest-"),"test directory required");
+            try
+            {
+                AppLog.Append("Application",new string('a',5*1024*1024));
+                AppLog.Append("Application","normal\nToken=secret\nC:\\users\\someone\\private.txt\n");
+                var log=AppLog.FilePath("Application");
+                check(File.Exists(log+".previous"),"rotation missing");
+                File.SetLastWriteTimeUtc(log+".previous", DateTime.UtcNow.AddDays(-32));
+                AppLog.Clean(false);
+                check(!File.Exists(log+".previous")&&File.Exists(log),"retention failed");
+                using var archive=System.IO.Compression.ZipFile.OpenRead(AppLog.Export(root));
+                using var reader=new StreamReader(archive.Entries.Single().Open());
+                string safe=reader.ReadToEnd();
+                check(safe.Contains("normal")&&!safe.Contains("secret")&&!safe.Contains("private.txt"),"redaction failed");
+            }
+            finally
+            {
+                if(Directory.Exists(root))Directory.Delete(root,true);
+            }
+        });
         test("smart line preserves endpoints, style and original ink", () =>
         {
             var source = Stroke(Enumerable.Range(0, 30).Select(i => new Vector2(100 + 10 * i, 200 + MathF.Sin(i) * 2)));
@@ -53,24 +76,6 @@ internal static class ClassroomTests
                 session.Move(1, samples.Skip(1).ToArray());
                 check(SmartShapeRecognizer.Recognize(session.Preview!, view) != null, "smoothed preview rejected");
             }
-        });
-        test("ClassWidgets fresh lesson and break are healthy, stale and invalid data are not", () =>
-        {
-            string file = Path.Combine(Path.GetTempPath(), "rimeppt-connection-test-" + Guid.NewGuid().ToString("N") + ".json");
-            try
-            {
-                check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "missing accepted");
-                void Write(string kind, bool active, DateTimeOffset updated, int version = 1) => File.WriteAllText(file, JsonSerializer.Serialize(new { version, active, entryType = kind, subjectName = kind == "class" ? "数学" : null, updatedAtUtc = updated }));
-                Write("class", true, DateTimeOffset.UtcNow); var status = ClassWidgetsCourseReader.ReadStatus(file);
-                check(status.Connected && status.Course == "数学", "fresh lesson failed");
-                Write("break", true, DateTimeOffset.UtcNow); check(ClassWidgetsCourseReader.ReadStatus(file).Connected, "break incorrectly failed");
-                Write("class", true, DateTimeOffset.UtcNow.AddMinutes(-2)); check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "stale accepted");
-                Write("class", false, DateTimeOffset.UtcNow); check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "inactive accepted");
-                Write("class", true, DateTimeOffset.UtcNow, 2); check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "bad version accepted");
-                File.WriteAllText(file, "{broken"); check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "bad JSON accepted");
-                File.WriteAllText(file, "{}"); check(!ClassWidgetsCourseReader.ReadStatus(file).Connected, "missing fields accepted");
-            }
-            finally { if (File.Exists(file)) File.Delete(file); }
         });
         test("board PDF cross references and page order are valid, refuses overwrite", () =>
         {

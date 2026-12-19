@@ -35,6 +35,13 @@ public sealed partial class SettingsWindow
     private void InitializeLayoutKeys() => WindowRoot.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_,e) =>
     {
         if (_prompt) return;
+        if (WhatsNewOverlay.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape) { CloseHighlights(recordSeen: true); e.Handled = true; }
+            else if (e.Key is Key.PageUp or Key.PageDown) { e.Handled = true; }
+            else if (e.Key is Key.Left or Key.Right && !WhatsNewAllowsHorizontalArrows) { e.Handled = true; }
+            return;
+        }
         if (PickerOverlay.Visibility == Visibility.Visible)
         {
             if (e.Key == Key.Escape) { ClosePicker(); e.Handled = true; }

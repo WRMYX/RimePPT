@@ -16,7 +16,12 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <Version Condition="'$(Version)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/Package.appxmanifest')), '(?&lt;=Version=&quot;)[0-9.]+').Value)</Version>
+    <RimeReleaseBuild Condition="'$(RimeReleaseBuild)' == ''">false</RimeReleaseBuild>
   </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="RimeReleaseBuild" Value="$(RimeReleaseBuild)" />
+  </ItemGroup>
 
   <!-- Pin the shipped .NET runtime without overriding Windows SDK reference packs. -->
   <ItemGroup><FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.13" /></ItemGroup>
@@ -31,6 +36,7 @@
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
     <!-- CopyToOutputDirectory：unpackaged 发布管道只拷贝带此元数据的 Content
          （缺少时 dotnet publish 输出缺 Assets，托盘初始化直接崩溃） -->
+    <EmbeddedResource Include="Assets\WhatsNew\manifest.json" LogicalName="RimePPT.WhatsNew.json" />
     <Content Include="Assets\icon.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\icon44.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\RimePPT-Logo.svg" CopyToOutputDirectory="PreserveNewest" />

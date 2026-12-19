@@ -52,13 +52,13 @@
             <NavigationViewItem x:Name="ThirdPartyConnectionsNav" Content="第三方连接" SelectsOnInvoked="False" IsExpanded="False" ToolTipService.ToolTip="第三方连接">
                 <NavigationViewItem.Icon><FontIcon Glyph="&#xE71B;" /></NavigationViewItem.Icon>
                 <NavigationViewItem.MenuItems>
-                    <NavigationViewItem Content="ClassWidgets 2" Tag="classwidgets" ToolTipService.ToolTip="ClassWidgets 2"><NavigationViewItem.Icon><FontIcon Glyph="&#xE71B;" /></NavigationViewItem.Icon></NavigationViewItem>
                     <NavigationViewItem Content="Office COM" Tag="office" ToolTipService.ToolTip="Office COM 加载项"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8A5;" /></NavigationViewItem.Icon></NavigationViewItem>
                 </NavigationViewItem.MenuItems>
             </NavigationViewItem>
         </NavigationView.MenuItems>
 
         <NavigationView.FooterMenuItems>
+            <NavigationViewItem Content="意见反馈" Tag="feedback" ToolTipService.ToolTip="意见反馈"><NavigationViewItem.Icon><FontIcon Glyph="&#xE939;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="更新" Tag="updates" ToolTipService.ToolTip="更新"><NavigationViewItem.Icon><FontIcon Glyph="&#xE895;" /></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem x:Name="DeveloperNav" Content="调试" Tag="debug" Visibility="Collapsed" ToolTipService.ToolTip="调试">
                 <NavigationViewItem.Icon>
@@ -140,7 +140,36 @@
                                     <ComboBoxItem Content="深色" />
                                 </ComboBox>
                             </Grid>
-                            <controls:SettingRow Title="工具栏背景不透明度" EditorWidth="180">
+                            <controls:SettingRow x:Name="ToolbarMaterialRow" Title="工具栏材质"
+                                Description="选择放映工具栏的背景材质；系统不支持或关闭透明效果时自动回退为纯色。"
+                                EditorWidth="160" Visibility="Collapsed">
+                                <controls:SettingRow.Editor>
+                                    <ComboBox x:Name="ToolbarMaterialCombo" HorizontalAlignment="Stretch"
+                                        AutomationProperties.Name="工具栏材质" SelectionChanged="OnToolbarMaterialChanged">
+                                        <ComboBoxItem Content="纯色" />
+                                        <ComboBoxItem Content="亚克力" />
+                                        <ComboBoxItem Content="Mica" />
+                                        <ComboBoxItem Content="Mica Alt" />
+                                    </ComboBox>
+                                </controls:SettingRow.Editor>
+                            </controls:SettingRow>
+                            <controls:SettingRow x:Name="ToolbarMaterialIntensityRow" Title="材质强度"
+                                Description="调整亚克力、Mica 与 Mica Alt 的背景混合强度（拖动时实时生效）。"
+                                EditorWidth="180" Visibility="Collapsed">
+                                <controls:SettingRow.Editor>
+                                    <Slider x:Name="ToolbarMaterialIntensitySlider" Minimum="0" Maximum="100" StepFrequency="1"
+                                        AutomationProperties.Name="材质强度" ValueChanged="OnToolbarMaterialIntensityChanged" />
+                                </controls:SettingRow.Editor>
+                            </controls:SettingRow>
+                            <controls:SettingRow x:Name="ToolbarMaterialTransitionRow" Title="切换材质动画"
+                                Description="切换工具栏材质时播放退场与入场动画；关闭后直接原地切换。"
+                                Visibility="Collapsed">
+                                <controls:SettingRow.Editor>
+                                    <ToggleSwitch x:Name="ToolbarMaterialTransitionToggle" OnContent="" OffContent=""
+                                        AutomationProperties.Name="切换材质动画" Toggled="OnToolbarMaterialTransitionToggled" />
+                                </controls:SettingRow.Editor>
+                            </controls:SettingRow>
+                            <controls:SettingRow x:Name="ToolbarOpacityRow" Title="工具栏背景不透明度" EditorWidth="180">
                                 <controls:SettingRow.Editor>
                                     <Slider x:Name="ToolbarOpacitySlider" Minimum="0" Maximum="100" StepFrequency="1"
                                         AutomationProperties.Name="工具栏背景不透明度" ValueChanged="OnToolbarOpacityChanged" />
@@ -345,6 +374,16 @@
                         <Grid MinHeight="60" ColumnSpacing="12">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="4">
+                                <TextBlock Text="工具栏材质（实验）" Style="{StaticResource SettingTitle}" />
+                                <TextBlock Text="开启后，在「外观」页面显示工具栏材质调整选项（纯色、亚克力、Mica、Mica Alt）" Style="{StaticResource SettingDesc}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="ToolbarMaterialExperimentToggle" Grid.Column="1" VerticalAlignment="Center" OnContent="" OffContent="" AutomationProperties.Name="工具栏材质（实验）" Toggled="OnToolbarMaterialExperimentToggled" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Padding="16,12">
+                        <Grid MinHeight="60" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="4">
                                 <TextBlock Text="工具栏使用引导" Style="{StaticResource SettingTitle}" />
                                 <TextBlock Text="重置后，在实际放映或模拟工具栏的按钮旁重新展示提示" Style="{StaticResource SettingDesc}" />
                             </StackPanel>
@@ -364,7 +403,7 @@
                     </Border>
                     <Border Style="{StaticResource CardBorder}" Padding="16"><StackPanel Spacing="12">
                         <TextBlock Text="再次查看指南" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                        <TextBlock Text="放映或模拟放映时，可再次查看四步入门或完整导览。不会清除已有科目的引导记录。" Style="{StaticResource SettingDesc}"/>
+                        <TextBlock Text="放映或模拟放映时，可再次查看四步入门或完整导览。不会清除已有的引导记录。" Style="{StaticResource SettingDesc}"/>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button Content="查看入门引导" Click="OnOpenGuide" MinHeight="40"/>
                             <Button Content="查看完整指南" Tag="complete" Click="OnOpenGuide" MinHeight="40"/>
@@ -443,28 +482,20 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
-            <ScrollViewer x:Name="ClassWidgetsPage" Grid.Row="1" Padding="24,0,24,24" Visibility="Collapsed" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel MaxWidth="960" HorizontalAlignment="Left" Spacing="12">
-                    <Border Style="{StaticResource CardBorder}" Padding="20"><StackPanel Spacing="12">
-                        <TextBlock Text="当前课程联动" Style="{StaticResource SubtitleTextBlockStyle}"/>
-                        <InfoBar x:Name="ClassWidgetsInfo" IsOpen="True" IsClosable="False" Title="正在检查连接"/>
-                        <Grid ColumnSpacing="24" RowSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                            <TextBlock Text="ClassWidgets 2"/><TextBlock x:Name="ClassWidgetsHostStatus" Grid.Column="1" TextWrapping="Wrap"/>
-                            <TextBlock Grid.Row="1" Text="联动插件"/><TextBlock x:Name="ClassWidgetsPluginStatus" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap"/>
-                            <TextBlock Grid.Row="2" Text="当前科目"/><TextBlock x:Name="ClassWidgetsSubject" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap"/>
-                            <TextBlock Grid.Row="3" Text="最后心跳"/><TextBlock x:Name="ClassWidgetsHeartbeat" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap"/>
-                        </Grid>
-                        <Button Content="刷新连接状态" Click="OnRefreshClassWidgets" HorizontalAlignment="Left" MinHeight="40"/>
-                    </StackPanel></Border>
-                    <Border Style="{StaticResource CardBorder}" Padding="16"><StackPanel Spacing="8">
-                        <TextBlock Text="连接说明" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                        <TextBlock Text="状态依据插件每隔约 10 秒写入的心跳判断，本页面每 3 秒刷新。课间没有科目是正常状态。有效心跳代表软件与插件联动正常；缺少心跳时，无法单独确定软件是否运行。" Style="{StaticResource SettingDesc}"/>
-                        <TextBlock x:Name="ClassWidgetsDataPath" IsTextSelectionEnabled="True" TextWrapping="Wrap" Style="{StaticResource SettingDesc}"/>
-                    </StackPanel></Border>
-                </StackPanel>
+            <ScrollViewer x:Name="FeedbackPage" Grid.Row="1" Padding="24,0,24,24" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                <StackPanel x:Name="FeedbackBody" MaxWidth="960" Spacing="12"/>
             </ScrollViewer>
             <ScrollViewer x:Name="StoreUpdatePage" Grid.Row="1" Padding="24,0,24,24" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
+                    <Button x:Name="WhatsNewButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="18,14" Click="OnWhatsNew">
+                        <StackPanel Orientation="Horizontal" Spacing="14">
+                            <FontIcon Glyph="&#xE945;"/>
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="新版亮点" FontSize="17"/>
+                                <TextBlock Text="再次查看当前版本的新功能与改进" TextWrapping="Wrap" Opacity="0.8"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
                     <Grid ColumnSpacing="24" Padding="0,20,0,24">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                         <FontIcon Glyph="&#xE895;" FontSize="72" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top"/>
@@ -540,7 +571,7 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock Text="为课堂演示而生的 Windows 放映助手。用原生浮动工具栏翻页、批注和擦除，让讲解与书写自然衔接。" Style="{StaticResource SettingTitle}" />
-                            <TextBlock Text="支持 PowerPoint 原生与 RimePPT 自研笔迹、笔迹记忆及翻页动画，并可通过 ClassWidgets 2 插件获取当前科目，提供按科目显示的操作引导。" Style="{StaticResource SettingDesc}" />
+                            <TextBlock Text="支持 PowerPoint 原生与 RimePPT 自研笔迹、笔迹记忆及翻页动画。" Style="{StaticResource SettingDesc}" />
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource CardBorder}">
@@ -572,7 +603,7 @@
                             </StackPanel>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="Shell_NotifyIcon · WinUI MenuFlyout · System.Text.Json" Style="{StaticResource SettingTitle}" />
-                                <TextBlock Text="系统托盘、设置及笔迹保存、ClassWidgets 课程数据交换" Style="{StaticResource SettingDesc}" />
+                                <TextBlock Text="系统托盘、设置及笔迹保存" Style="{StaticResource SettingDesc}" />
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -587,6 +618,27 @@
                 CornerRadius="8" BorderThickness="1"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
+      </Grid>
+      <!-- 新版亮点弹窗：遵循 WinUI 3 ContentDialog 原生表面层次、圆角与 CommandSpace 规范 -->
+      <Grid x:Name="WhatsNewOverlay" Grid.RowSpan="2" Visibility="Collapsed"
+            Background="{ThemeResource ContentDialogSmokeFill}">
+        <Border x:Name="WhatsNewCard" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Padding="0"
+                CornerRadius="{ThemeResource OverlayCornerRadius}" BorderThickness="1"
+                Background="{ThemeResource ContentDialogBackground}"
+                BorderBrush="{ThemeResource ContentDialogBorderBrush}">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="*" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border x:Name="WhatsNewContentHost" Grid.Row="0" Padding="24,20,24,18"
+                    Background="{ThemeResource ContentDialogTopOverlay}"
+                    BorderThickness="0,0,0,1"
+                    BorderBrush="{ThemeResource ContentDialogSeparatorBorderBrush}" />
+            <Border x:Name="WhatsNewCommandHost" Grid.Row="1" Padding="24,18,24,20"
+                    Background="{ThemeResource ContentDialogBackground}" />
+          </Grid>
+        </Border>
       </Grid>
     </Grid>
 </Window>

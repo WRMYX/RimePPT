@@ -165,7 +165,9 @@ Store 提交包仅作为 Actions 构建产物提供，供维护者上传合作�
 - PowerPoint / WPS 版本、复现步骤及截图或视频。
 - 相关日志；发送前请移除个人信息和不宜公开的课件内容。
 
-运行日志位于 `%TEMP%\rimeppt_app.log` 和 `%TEMP%\rimeppt_com.log`。
+打开「设置 → 意见反馈 → 日志与诊断」即可找到运行日志，或导出最近的脱敏日志片段。日志按日期保存在 `%LOCALAPPDATA%\RimePPT\Logs` 下，安装版的实际目录以「打开日志文件夹」为准。分享前请检查内容，尤其不要把含有私人附件的本地反馈包直接发到公开 Issue。
+
+在「设置 → 更新 → 新版亮点」中可以再次查看本版功能介绍。软件内提交依赖 [反馈服务](services/feedback-worker/README.md)，服务不可用时可复制正文或使用 GitHub 表单。
 
 ## 许可证
 

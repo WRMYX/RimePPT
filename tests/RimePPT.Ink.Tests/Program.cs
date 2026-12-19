@@ -68,6 +68,21 @@ Test("next animation is independent and validates corrupt settings", () => {
     var corrupt = AppSettings.FromExistingJson("{\"InkNextPageAnimation\":99,\"InkNextFadeDurationMs\":-10}");
     Check(corrupt.InkNextPageAnimation == InkPageAnimationMode.Fade && corrupt.InkNextFadeDurationMs == 100, "invalid next values escaped");
 });
+Test("toolbar material defaults to solid, validates enum, and requires debug experiment", () => {
+    var fresh = AppSettings.FromExistingJson("{}");
+    Check(fresh.ToolbarMaterial == ToolbarMaterial.Solid && !fresh.ToolbarMaterialExperimentEnabled && fresh.EffectiveToolbarMaterial == ToolbarMaterial.Solid, "unexpected material default");
+    Check(fresh.ToolbarMaterialIntensity == 80 && fresh.ToolbarMaterialTransitionEnabled, "unexpected intensity or transition default");
+    var gated = AppSettings.FromExistingJson("{\"DeveloperModeEnabled\":false,\"ToolbarMaterialExperimentEnabled\":true,\"ToolbarMaterial\":2}");
+    Check(gated.ToolbarMaterial == ToolbarMaterial.Mica && gated.EffectiveToolbarMaterial == ToolbarMaterial.Solid, "material active without developer mode");
+    var toggledOff = AppSettings.FromExistingJson("{\"DeveloperModeEnabled\":true,\"ToolbarMaterialExperimentEnabled\":false,\"ToolbarMaterial\":3}");
+    Check(toggledOff.ToolbarMaterial == ToolbarMaterial.MicaAlt && toggledOff.EffectiveToolbarMaterial == ToolbarMaterial.Solid, "material active without experiment toggle");
+    var active = AppSettings.FromExistingJson("{\"DeveloperModeEnabled\":true,\"ToolbarMaterialExperimentEnabled\":true,\"ToolbarMaterial\":1,\"ToolbarMaterialIntensity\":45,\"ToolbarMaterialTransitionEnabled\":false}");
+    Check(active.EffectiveToolbarMaterial == ToolbarMaterial.Acrylic && active.ToolbarMaterialIntensity == 45 && !active.ToolbarMaterialTransitionEnabled, "material settings did not persist");
+    var invalid = AppSettings.FromExistingJson("{\"DeveloperModeEnabled\":true,\"ToolbarMaterialExperimentEnabled\":true,\"ToolbarMaterial\":99,\"ToolbarMaterialIntensity\":250}");
+    Check(invalid.ToolbarMaterial == ToolbarMaterial.Solid && invalid.EffectiveToolbarMaterial == ToolbarMaterial.Solid && invalid.ToolbarMaterialIntensity == 100, "invalid material escaped validation");
+    var negative = AppSettings.FromExistingJson("{\"ToolbarMaterialIntensity\":-15}");
+    Check(negative.ToolbarMaterialIntensity == 0, "negative intensity escaped validation");
+});
 Test("retraction removes last stroke and tail first without changing ink", () => {
     var a = new StrokeData { Dots = new() { new() { X=0, Y=0 }, new() { X=.5, Y=0 } } };
     var b = new StrokeData { Dots = new() { new() { X=0, Y=.5 }, new() { X=.5, Y=.5 } } };

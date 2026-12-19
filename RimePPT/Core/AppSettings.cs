@@ -7,6 +7,15 @@ using RimePPT.Core.Ink;
 
 namespace RimePPT.Core
 {
+    /// <summary>放映工具栏背景材质。</summary>
+    public enum ToolbarMaterial
+    {
+        Solid = 0,
+        Acrylic = 1,
+        Mica = 2,
+        MicaAlt = 3,
+    }
+
     /// <summary>笔迹预设颜色（名称 → ARGB 四字节）。</summary>
     public static class PenPalette
     {
@@ -49,6 +58,13 @@ namespace RimePPT.Core
         public static event EventHandler? SettingsChanged;
 
         public int ToolbarBackgroundOpacity { get; set; } = 100;
+        public bool ToolbarMaterialExperimentEnabled { get; set; }
+        public ToolbarMaterial ToolbarMaterial { get; set; } = ToolbarMaterial.Solid;
+        public int ToolbarMaterialIntensity { get; set; } = 80;
+        public bool ToolbarMaterialTransitionEnabled { get; set; } = true;
+        [System.Text.Json.Serialization.JsonIgnore]
+        public ToolbarMaterial EffectiveToolbarMaterial =>
+            DeveloperModeEnabled && ToolbarMaterialExperimentEnabled ? ToolbarMaterial : ToolbarMaterial.Solid;
         public bool UseSelectionArrow { get; set; }
         public bool CollapseAllBottomToolbars { get; set; } = true;
         public string Theme { get; set; } = "auto"; // light / dark / auto（跟随系统）
@@ -243,6 +259,8 @@ namespace RimePPT.Core
             EraserWidthDip = double.IsFinite(EraserWidthDip) ? Math.Clamp(EraserWidthDip, 16, 160) : 56;
             EraserSizeDip = double.IsFinite(EraserHeightDip) ? Math.Clamp(EraserHeightDip, 24, 160) : 72;
             ToolbarBackgroundOpacity = Math.Clamp(ToolbarBackgroundOpacity, 0, 100);
+            ToolbarMaterialIntensity = Math.Clamp(ToolbarMaterialIntensity, 0, 100);
+            if (!Enum.IsDefined(ToolbarMaterial)) ToolbarMaterial = ToolbarMaterial.Solid;
             if (Theme is not ("auto" or "light" or "dark")) Theme = "auto";
         }
         public bool RunAtStartup { get; set; } = true;
